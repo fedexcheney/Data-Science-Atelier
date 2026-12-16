@@ -1,0 +1,139 @@
+---
+title: "Kidney Function, Albuminuria and Frailty in Older Adults"
+subtitle: "FRASNET Project 6 · Data Science Atelier, USI"
+author: "Beryl Sweetmoreton and Cuihuan (Cheney) Zhang"
+date: "`r Sys.Date()`"
+output:
+  pdf_document: {toc: true, number_sections: true}
+  html_document: {toc: true, toc_float: true, number_sections: true, code_folding: hide}
+bibliography: references.bib
+csl: apa.csl
+link-citations: true
+header-includes:
+  - \usepackage{fvextra}
+  - \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+---
+
+```{r, include=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, dev = "png", dpi = 200, fig.align = "center")
+knitr::read_chunk("analysis.R")   # takes every chunk from the shared file
+```
+
+```{r setup}
+```
+
+# Research question
+
+Are kidney function (eGFR) and albuminuria (ACR) associated with frailty, physical performance and cognitive in elderly people, independently of age, sex, comorbidity and medication burden?
+Is there a critical eGFR value at which risk rises?
+Can this information help to identify early the people who may need closer monitoring or support?
+
+# Part 0: Data and methods
+
+## Data and cleaning
+
+**Question.** Can we trust the recorded values before we use them?
+
+**Method.** FRASNET is a cohort of community-dwelling volunteers aged 65 or older in Milan and Monza Brianza [@damanti2025]. We use the baseline visit. eGFR comes from the CKD-EPI 2009 creatinine equation [@levey2009]. We recalculated ACR for everyone as urinary albumin divided by urinary creatinine. Urinary creatinine above 5 g/L was set to missing. This limit is based on the distribution in our data, not on a published cut-off. Frail means 3 or more points on the Fried score without the weight-loss item, so it is not comparable with the standard five-item phenotype [@fried2001].
+
+**Code.**
+
+```{r p0-read, results="hide"}
+```
+
+```{r p0-rules}
+```
+
+```{r p0-clean}
+```
+
+```{r p0-check, results="hide"}
+```
+
+**Results.**
+
+```{r log}
+knitr::kable(cleaning_log, caption = "Cleaning log: number of people changed by each rule.")
+```
+
+**Interpretation.** A value that was not measured is not a zero. For this reason, ACR and medication counts of 0 without a recorded measurement were set to missing. The low albumin values were kept as they are.
+
+## Distributions
+
+**Question.** Are there impossible values, and which variables are skewed?
+
+**Results.**
+
+```{r p0-hist, fig.width=9, fig.height=4.5, fig.cap="Distribution of the main numeric variables."}
+```
+
+**Interpretation.** Age and number of medications are right-skewed. ACR is strongly right-skewed (median `r round(median(dat$ACR, na.rm = TRUE), 1)`, maximum `r round(max(dat$ACR, na.rm = TRUE))` mg/g), so the analyses use log2(ACR), where one unit means that ACR doubles. eGFR has a longer tail towards low values. All remaining values are possible, so they were kept.
+
+## Missing data
+
+**Question.** Who has missing values, and can the observed variables predict it?
+
+H0: the observed variables do not predict who has the large gap.
+H1: at least one observed variable predicts it.
+
+**Method.** `r sum(rowSums(is.na(dat[c("dyslipidemia", "kidney_disease", "psychiatric_disorders")])) == 3)` people miss dyslipidemia, kidney disease and psychiatric disorders together. We were told that these items were not recorded during part of the enrolment. The file has no enrolment date, so we cannot check this. We fitted a logistic regression for having this gap and compared it with an empty model by a likelihood-ratio test.
+
+**Code.**
+
+```{r p0-missing}
+```
+
+```{r p0-gap}
+```
+
+**Results.**
+
+```{r p0-heatmap, fig.width=8, fig.height=4, fig.cap="Missing values by variable and participant."}
+```
+
+The observed variables predict the gap better than the empty model, $\chi^2$(`r gap_test$Df[2]`) = `r sprintf("%.2f", gap_test$Deviance[2])`, `r p_apa(gap_test[["Pr(>Chi)"]][2])`. No single variable reaches p < .05 (smallest `r p_apa(min(gap_coef[-1, 4]))`).
+
+**Interpretation.** The gap is probably not completely random, but the pattern is weak. The data cannot show whether it also depends on the missing values themselves [@sterne2009]. These three variables are not in the main models, so nobody is removed because of them.
+
+## Participant flow
+
+```{r p0-flow}
+```
+
+```{r p0-flow-plot, fig.width=6, fig.height=5, fig.cap="Participant flow for the frailty analysis."}
+```
+
+The main analysis uses the same `r nrow(main)` people in every model, of whom `r sum(main$frail)` are frail.
+
+## Causal diagram and adjustment
+
+**Question.** Which variables should we adjust for, and why?
+
+**Method.** We drew a causal diagram [@greenland1999] before fitting the main models.
+
+```{r p0-dag, fig.width=8, fig.height=4.6, fig.cap="Causal diagram. Dashed arrows may run in both directions."}
+```
+
+```{r p0-adjust}
+```
+
+```{r adjust-table}
+knitr::kable(adjust, caption = "Adjustment in the three sequential models.")
+```
+
+**Interpretation.** Hypertension is both a cause and a consequence of kidney disease [@tedla2011], so we report models with and without the comorbidities. The direction between medications and frailty is unclear [@gutierrez2018]. Model 3 therefore shows the association that is not explained by medication use, and it may be over-adjusted [@schisterman2009]. Low muscle mass can make creatinine-based eGFR too high [@groothof2022]. We do not adjust for it and treat it as a limitation.
+
+# Acknowledgements
+
+We thank Prof. Chiara Lanzani (Nephrology, IRCCS San Raffaele, Milan) for providing the FRASNET data and the research question; Prof. Ernst Wit and Prof. Clelia Di Serio, the course professors, for their guidance; and Laura Pierantozzi, the teaching assistant, for her help.
+
+# References
+
+::: {#refs}
+:::
+
+# Appendix: session information {-}
+
+```{r}
+sessionInfo()
+```
