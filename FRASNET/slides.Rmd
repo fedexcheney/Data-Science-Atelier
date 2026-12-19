@@ -2,7 +2,7 @@
 title: "Kidney Function, Albuminuria and Frailty in Older Adults"
 subtitle: "FRASNET Project 6, Data Science Atelier, USI"
 author: "Beryl Sweetmoreton and Cuihuan (Cheney) Zhang"
-date: "17 December 2026"
+date: ""
 classoption: aspectratio=169
 output:
   beamer_presentation:
@@ -43,6 +43,8 @@ knitr::read_chunk("analysis.R")   # same code as the report
 ```
 ```{r p0-adjust}
 ```
+```{r p0-random}
+```
 ```{r p1-models}
 ```
 ```{r p1-table}
@@ -52,6 +54,8 @@ knitr::read_chunk("analysis.R")   # same code as the report
 ```{r p1-assume}
 ```
 ```{r p1-raw}
+```
+```{r p1-prob}
 ```
 ```{r p1-kdigo}
 ```
@@ -73,26 +77,65 @@ knitr::read_chunk("analysis.R")   # same code as the report
 ```
 ```{r p3-rules}
 ```
+```{r sec-data}
+```
+```{r sec-models}
+```
+```{r sec-no-zero}
+```
+```{r sec-shape}
+```
+```{r sec-break}
+```
+```{r sec-tree}
+```
+```{r sec-kdigo}
+```
+```{r combo-tree}
+```
+```{r mv-tree}
+```
+```{r resp-data}
+```
+```{r resp-prob}
+```
+```{r boot-one}
+```
 ```{r text}
 or_ci <- \(d) sprintf("OR = %.2f, 95%% CI [%.2f, %.2f], %s", d$OR, d$low, d$high, p_apa(d$p))   # APA style
 one   <- \(m, t) filter(p1_or, set == "One marker", model == m, term == t)
 pct   <- \(x) sprintf("%.0f%%", x)
 raw_p <- setNames(p1_raw$percent, p1_raw$group)
+sec   <- \(o, t, m) filter(sec_or, outcome == o, term == t, model == m)
+pase  <- \(d) sprintf("%.0f%% lower, 95%% CI [%.0f%%, %.0f%%], %s", 100 * (1 - exp(d$b)), 100 * (1 - exp(d$high)), 100 * (1 - exp(d$low)), p_apa(d$p))
+cutr  <- \(o) with(filter(sec_cut, outcome == o), sprintf("%.0f (%.0f to %.0f)", break_m1, break_low, break_high))
+pr    <- \(r, g) filter(resp_prob, response == r, group == g)
+vs    <- \(d) sprintf("%.0f%% (%d/%d) vs %.0f%%, difference %.0f points, 95%% CI [%.0f, %.0f], Fisher %s", 100 * d$prob, d$x, d$n, 100 * d$ref, 100 * d$diff, 100 * d$d_low, 100 * d$d_high, p_apa(d$p))
+frail_int <- p1_inter[["Model 1"]]
+int_p <- \(o) filter(sec_kdigo, outcome == o, model == "Model 1", term == "low_egfr:high_acr")$p
 rule  <- \(r) filter(p3_rules, rule == r)
 ```
 
-## Can two routine kidney tests mark frailty in older adults?
+## Our research question
 
-- **eGFR** (blood): how well the kidneys filter. Lower is worse.
-- **ACR** (urine): albumin leaking through the kidney. Higher is worse.
+Are kidney function (eGFR) and albuminuria (ACR) associated with frailty, poorer physical performance and cognitive impairment in older adults, independently of age, sex, comorbidity and medication burden?
 
-\vspace{1em}
-
-We ask three questions:
-
-1. Are the markers **associated** with frailty, beyond age, disease and medications?
+1. Is kidney function **associated** with frailty, beyond age, disease and medications?
 2. Is there a **critical value** where the risk starts to rise?
-3. Can they help to **identify** frail adults early?
+3. Can it help to **identify** early the older adults who need closer monitoring?
+
+Frailty is the main response. We also study physical performance (SPPB), activity (PASE) and cognition (MMSE).
+
+\vspace{0.5em}
+
+\small
+**eGFR** (blood): how well the kidneys filter. Lower is worse.
+**ACR** (urine): albumin leaking through the kidney. Higher is worse.
+
+## Our plan: three parts, four responses
+
+```{r roadmap-plot}
+```
 
 ## The analysis uses `r format(nrow(main), big.mark = ",")` people, and `r sum(main$frail)` of them are frail
 
@@ -110,12 +153,36 @@ We ask three questions:
 :::
 ::::::
 
-## The causal diagram decides what we adjust for
+## Missing data: the three large gaps are not in our models
 
-```{r p0-dag, fig.width=9, fig.height=4.3}
+```{r p0-heatmap, fig.height=3.6}
 ```
 
-## Three models make the comparison fairer, step by step
+\small
+Red = missing. Dyslipidemia, kidney disease and psychiatric disorders are missing together for `r sum(dat$gap)` people. We do not use them, so nobody is removed because of them.
+
+## Missing data: are the people we removed different?
+
+\small
+
+```{r, results="asis"}
+knitr::kable(miss_tab, align = "lrrr")
+```
+
+\normalsize
+\vspace{0.4em}
+
+The removed people are a little older, take more medications and more often have heart disease or stroke. So the data are **not missing completely at random** (overall test: `r p_apa(miss_all)`).
+
+## Hypothesised dependence structure among the variables
+
+```{r p0-dag, fig.width=9, fig.height=4.1}
+```
+
+\small
+This is a hypothesis, used only to choose the control variables. We do not estimate causal effects.
+
+## Three models comparison
 
 \small
 
@@ -127,38 +194,64 @@ knitr::kable(adjust)
 \vspace{0.5em}
 
 - Model 2: association independent of comorbidity
-- Model 3: association not explained by medication use; it may be over-adjusted
+- Model 3: association not explained by medication use; it may control for too much
 
 ## Part 1: One in three people with eGFR below 45 is frail
 
 ```{r p1-raw-plot}
 ```
 
-But people with low eGFR are also older: `r round(mean(main$age[main$egfr_g == "<45"]))` years on average, against `r round(mean(main$age[main$egfr_g == ">=60"]))` with normal eGFR.
+\small
+The difference for eGFR (below 45 vs 60 or more) is statistically significant (Fisher `r p_apa(pr("Fried 3+", "eGFR < 45")$p)`). For ACR it is not (`r p_apa(pr("Fried 3+", "ACR 30+")$p)`). But people with low eGFR are also older: `r round(mean(main$age[main$egfr_g == "<45"]))` years on average, against `r round(mean(main$age[main$egfr_g == ">=60"]))` with normal eGFR.
 
-## Part 1: After a fair comparison, the link is weaker and uncertain
+## Part 1: When we control for other variables, the link is no longer clear
 
-```{r p1-ladder}
+```{r p1-ladder, fig.height=2.75}
 ```
 
-\small
-eGFR below 45, Model 1: `r or_ci(one("Model 1", "egfr_g<45"))`. Model 3: `r or_ci(one("Model 3", "egfr_g<45"))`. ACR: no clear evidence in any model.
+\vspace{-0.5em}
+\footnotesize
 
-## Part 1: Two abnormal markers are not clearly worse after adjustment
+```{r, results="asis"}
+knitr::kable(prob_tab(pr("Fried 3+", "eGFR < 45")), format = "latex", booktabs = TRUE, linesep = "", align = "lrrrr",
+             col.names = c("Control variables", "Frail: eGFR < 45", "Frail: eGFR 60+", "Difference [95% CI]", "p"))
+```
+
+Models 1 to 3: estimated share of frail people if all `r format(nrow(main), big.mark = ",")` people were in that eGFR group and kept their own age, health and medications.
+
+## Part 1: Both tests abnormal: no clear difference in frailty with controls
 
 ```{r p1-kdigo-plot}
 ```
 
 \small
-Both abnormal vs both normal, Model 1: `r or_ci(filter(p1_kdigo, model == "Model 1", term == "kdigoBoth abnormal"))`.
+Both abnormal (eGFR below 60 and ACR 30 or more) vs both normal, when we control for the Model 1 variables: `r or_ci(filter(p1_kdigo, model == "Model 1", term == "kdigoBoth abnormal"))`. Interaction between eGFR and ACR: `r p_apa(frail_int)`.
 
-## Part 2: A possible bend at very low eGFR depends on two people
+## Part 1: Among four responses, only activity is clearly linked to eGFR and ACR
+
+```{r sec-forest-plot}
+```
+
+\small
+PASE, Model 3: eGFR below 45, `r pase(sec("log_pase", "egfr_g<45", "Model 3"))`; ACR 30 or more, `r pase(sec("log_pase", "acr_g>=30", "Model 3"))`. Without the `r pase_n0` people with a PASE of 0, the ACR result is no longer significant (`r p_apa(pase_nz_acr$p)`). There is no clear evidence for cognition.
+
+## Part 1: Low SPPB is more common when both tests are abnormal
+
+```{r sppb-scatter, fig.height=3}
+```
+
+\small
+SPPB 8 or lower [@cruzjentoft2019]: `r with(pr("SPPB 8 or lower", "Both abnormal"), sprintf("%.0f%% vs %.0f%%", 100 * prob, 100 * ref))`, both abnormal vs both normal (Fisher `r p_apa(pr("SPPB 8 or lower", "Both abnormal")$p)`). With the Model 1 control variables: OR for a poorer score = `r with(filter(sec_kdigo, outcome == "sppb", model == "Model 1", term == "kdigoBoth abnormal"), sprintf("%.2f, %s", exp(b), p_apa(p)))`. Interaction of eGFR and ACR: only for SPPB (`r p_apa(int_p("sppb"))`; frailty `r p_apa(frail_int)`, PASE `r p_apa(int_p("log_pase"))`, MMSE `r p_apa(int_p("mmse"))`).
+
+**Answer 1:** Low eGFR goes with more frailty, but not clearly when we control for other variables. Activity (PASE) stays linked to both tests.
+
+## Part 2: Frailty: a possible bend at very low eGFR depends on two people
 
 ```{r p2-two-plot}
 ```
 
 \small
-A critical value would show as a bend. Without these two incomplete records the bend is not clear, so the evidence is not robust. ACR (`r p_apa(p2_gate$p_curve[2])`) and medications (`r p_apa(p2_gate$p_curve[3])`) show no clear bend.
+A critical value would show as a bend. The two red points have missing data (ACR or medications), so they are not in the sample. Without them the bend is not clear. ACR (`r p_apa(p2_gate$p_curve[2])`) and medications (`r p_apa(p2_gate$p_curve[3])`) show no clear bend.
 
 ## Part 2: A tree looks for the one cut that separates people best
 
@@ -168,29 +261,63 @@ A critical value would show as a bend. Without these two incomplete records the 
 \small
 Each dot is one person. The tree tries every cut and keeps the one with the largest difference in average score.
 
-## Part 2: The trees cut near eGFR `r round(p2_sum$cut[1])`, ACR `r round(2^p2_sum$cut[2])` and `r ceiling(p2_sum$cut[3])` medications
+## Part 2: Frailty: the trees cut near eGFR `r round(p2_sum$cut[1])`, ACR `r round(2^p2_sum$cut[2])` and `r ceiling(p2_sum$cut[3])` medications
 
 ```{r p2-tree-plot}
 ```
 
 \small
-Exploratory: this is the first cut, without adjustment. After pruning with the 1-SE rule, no cut remained. Five or more medicines is also the common definition of polypharmacy [@gnjidic2012].
+Each tree uses one variable only, so the three cuts are not independent of each other. Exploratory first cuts: after pruning (keeping a cut only if it clearly helps on new data), no cut remained. Five or more medicines is also the common definition of polypharmacy [@gnjidic2012].
 
-## Part 2: The cuts move when we resample, so read them as ranges
+## Part 2: The eGFR cut is mostly between `r round(p2_sum$low[1])` and `r round(p2_sum$high[1])`
 
-```{r p2-boot-plot, fig.height=3.5}
+```{r boot-egfr}
 ```
 
 \small
-95% of the cuts: eGFR `r round(p2_sum$low[1])` to `r round(p2_sum$high[1])`, ACR `r round(2^p2_sum$low[2])` to `r round(2^p2_sum$high[2])` mg/g, medications `r ceiling(p2_sum$low[3])` to `r ceiling(p2_sum$high[3])`. Orange = cut in our data. About one third of the 300 trees made no cut at all.
+300 resamples; `r pct(100 * p2_sum$share_with_cut[1])` of the trees made a cut. Orange line = cut in our data. Shaded = middle 95%.
 
-## Part 3: Kidney markers add at most a little to age and sex
+## Part 2: The ACR cut is unstable: `r round(2^p2_sum$low[2])` to `r round(2^p2_sum$high[2])` mg/g
+
+```{r boot-acr}
+```
+
+\small
+300 resamples; `r pct(100 * p2_sum$share_with_cut[2])` of the trees made a cut. The upper end is about nine times the lower end, so no single ACR value is supported.
+
+## Part 2: The medication cut is most often 5, but ranges from `r ceiling(p2_sum$low[3])` to `r ceiling(p2_sum$high[3])`
+
+```{r boot-meds}
+```
+
+\small
+300 resamples; `r pct(100 * p2_sum$share_with_cut[3])` of the trees made a cut. Five or more is also the common definition of polypharmacy [@gnjidic2012].
+
+## Part 2: Other responses: the eGFR curves bend, but the place is uncertain
+
+```{r sec-break-plot}
+```
+
+\small
+Breakpoint (95% CI), shaded: SPPB `r cutr("sppb")`, PASE `r cutr("log_pase")`, MMSE `r cutr("mmse")`. Below it, lower eGFR goes with poorer scores. Exploratory, controlling for the Model 1 variables.
+
+## Part 2: Other responses: the trees cut eGFR between `r round(min(sec_cut$tree))` and `r round(max(sec_cut$tree))`
+
+```{r sec-tree-plot}
+```
+
+\small
+First cut, without control variables. As for frailty, no cut remained after pruning.
+
+**Answer 2:** We found no stable critical value. For frailty, the trees mostly cut eGFR between `r round(p2_sum$low[1])` and `r round(p2_sum$high[1])`. This is a range, not a cut-off.
+
+## Part 3: Kidney function adds at most a little to age and sex
 
 ```{r p3-auc-plot}
 ```
 
 \small
-AUC: the chance that a frail person gets a higher predicted risk than a person who is not frail. Gain from eGFR and ACR: `r sprintf("%.2f, 95%% CI [%.2f, %.2f]", p3_gain$gain[1], p3_gain$low[1], p3_gain$high[1])`. Tested with 10-fold cross-validation, repeated 10 times.
+AUC: the chance that a frail person gets a higher predicted risk than a person who is not frail. Adding eGFR and ACR raises the AUC by `r sprintf("%.2f (95%% CI [%.2f, %.2f])", p3_gain$gain[1], p3_gain$low[1], p3_gain$high[1])` and the interval includes 0. Tested with 10-fold cross-validation, repeated 10 times.
 
 ## Part 3: No simple rule is good enough for screening alone
 
@@ -198,28 +325,53 @@ AUC: the chance that a frail person gets a higher predicted risk than a person w
 ```
 
 \small
-Can a doctor use one kidney cut-off instead of a model? Each rule misses most frail people or raises many false alarms. Youden = best balance of the first two columns. The last two cut-offs come from our data and were cross-validated.
+Sensitivity = \% of frail people who are flagged. Specificity = \% of non-frail people who are not flagged. No rule is high on both. The Youden cut-off maximises sensitivity + specificity - 1. The last two cut-offs come from our data and were cross-validated.
+
+## Part 3: Which combination of factors? The tree keeps only education
+
+:::::: columns
+::: {.column width="46%"}
+```{r combo-tree-plot, fig.width=4.4, fig.height=4}
+```
+:::
+::: {.column width="54%"}
+```{r combo-bar-plot, fig.width=5.2, fig.height=4}
+```
+:::
+::::::
+
+\small
+Exploratory, settings fixed before running. No combination survived pruning. On new people the tree finds `r pct(100 * combo_cv[["sens"]])` of the frail and leaves `r pct(100 * combo_cv[["spec"]])` of the others alone. Age, ACR, medications and eGFR appear often, but not reliably.
+
+**Answer 3:** eGFR and ACR alone are not enough to find frail people.
 
 ## Our answers
 
-1. **Association.** People with eGFR below 45 were frail more often (`r pct(raw_p["<45"])` vs `r pct(raw_p[">=60"])`). After adjustment the link was weaker and uncertain. ACR showed no clear association.
-2. **Critical value.** There is no robust critical value. A possible bend at very low eGFR depends on two people. Exploratory trees cut near eGFR `r round(p2_sum$cut[1])` and `r ceiling(p2_sum$cut[3])` medications.
-3. **Early identification.** Kidney markers add at most a little to age and sex (AUC `r sprintf("%.2f", p3_auc$auc[1])` to `r sprintf("%.2f", p3_auc$auc[2])`), and no kidney rule can screen for frailty alone.
+\small
 
-\vspace{0.5em}
+**1. Association**
 
-A low eGFR may be a reason to look closer at an older patient. It is not a test for frailty.
+\vspace{-0.6em}
+
+- **Frailty:** more common when eGFR is below 45. The difference is statistically significant, but not when we control for age, diseases and medications. ACR shows no clear link.
+- **Activity (PASE):** lower with low eGFR and with high ACR, also when we control for the other variables. The ACR result is less robust.
+- **Performance (SPPB):** a low score is more common when both tests are abnormal.
+- **Cognition (MMSE):** no clear link.
+
+**2. Critical value.** We found no stable critical value. The eGFR cut for frailty moves between `r round(p2_sum$low[1])` and `r round(p2_sum$high[1])`, and the ACR cut is unstable. For medications, the most common cut is 5.
+
+**3. Early identification.** eGFR and ACR add at most a little to age and sex. No simple rule and no combination of factors was good enough.
 
 ## Limitations
 
-- One visit only: we cannot say which came first
-- eGFR uses creatinine, so low muscle mass can make it look too good [@groothof2022]
-- Healthy volunteers: only `r sum(main$egfr_g == "<45")` people have eGFR below 45, so estimates are imprecise
-- `r sprintf("%.1f", p1_epp)` events per parameter in Model 3, below the usual 10
+\small
 
-\vspace{0.5em}
-
-**Planned next:** physical performance (SPPB), activity (PASE), cognition (MMSE) and sensitivity analyses.
+- **Design:** one visit only, so we cannot say which came first
+- **Sample:** healthy volunteers, and only `r sum(main$egfr_g == "<45")` people with eGFR below 45. Two people can change the result for the frailty curve
+- **Missing data:** the people we removed were older and more often had heart disease or stroke, so our sample may be slightly healthier
+- **Measurement:** eGFR uses creatinine, so low muscle mass can make it look too good [@groothof2022]. Our frailty score has four items, not the usual five
+- **Models:** `r sprintf("%.1f", p1_epp)` events per parameter in Model 3, below the usual 10. Model 3 may control for too much
+- **Exploratory results:** p-values are not corrected for four responses, and the trees have no external validation
 
 ## Thank you
 
@@ -231,3 +383,4 @@ We thank Prof. Chiara Lanzani (Nephrology, IRCCS San Raffaele, Milan) for provid
 
 ::: {#refs}
 :::
+
