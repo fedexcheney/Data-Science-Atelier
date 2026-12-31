@@ -1,0 +1,875 @@
+---
+title: "Kidney Function, Albuminuria and Frailty in Older Adults"
+subtitle: "FRASNET Project 6 · Data Science Atelier, USI"
+author: "Beryl Sweetmoreton and Cuihuan (Cheney) Zhang"
+date: "`r Sys.Date()`"
+output:
+  pdf_document: {toc: true, toc_depth: 2}
+bibliography: references.bib
+csl: apa.csl
+link-citations: true
+header-includes:
+  - \usepackage{float,booktabs,colortbl,xcolor}
+  - \definecolor{lowr}{HTML}{A9D3A6}
+  - \definecolor{modr}{HTML}{F6E29A}
+  - \definecolor{highr}{HTML}{F0B878}
+  - \definecolor{veryr}{HTML}{E58F85}
+  - \floatplacement{figure}{H}
+  - \floatplacement{table}{H}
+  - \usepackage{caption}
+  - \captionsetup[table]{skip=6pt}
+---
+
+```{r options, include=FALSE}
+# echo = FALSE hides all code in the PDF. The code stays in this file.
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, fig.align = "center", dpi = 300, dev = "png")
+```
+
+```{r setup}
+library(readxl)    # reads Excel files
+library(dplyr)     # data cleaning
+library(ggplot2)   # figures
+library(rpart)     # decision trees
+theme_set(theme_minimal(base_size = 11))
+p_apa <- function(p) ifelse(p < .001, "p < .001", paste("p =", sub("^0", "", sprintf("%.3f", p))))
+```
+
+```{r data}
+raw <- read_excel("Frasnet_2026_new.xlsx", sheet = "New_Data")   # the Excel file is never changed
+yes_no <- function(x) as.integer(x == "Yes")                     # Yes -> 1, No -> 0, missing stays missing
+
+# 11 people have 0 medications, but their drug classes were not recorded: 0 is not a real value
+drug_flags <- c("anticoagulants", "antidepressants", "antidiabetic_medications", "antiplatelet_agents",
+                "antihypertensives", "statins", "insulin", "sleeping_medications")
+not_recorded <- raw$number_of_medications == 0 & rowSums(is.na(raw[drug_flags])) >= 7
+
+dat <- raw |>
+  mutate(
+    urinary_creatinine = replace(urinary_creatinine, which(urinary_creatinine > 5), NA),  # not plausible
+    ACR       = urinary_albumin / urinary_creatinine,             # mg/g
+    meds      = replace(number_of_medications, which(not_recorded), NA),
+    across(c(hypertension, heart_disease, stroke, diabetes, smoking), yes_no),
+    sex       = factor(sex, levels = c("Female", "Male")),
+    education = relevel(factor(education_category), ref = "3"),
+    income    = factor(income_category, levels = c(">10.000", "<10.000")),
+    fried     = Fried_frailty_without_weight_final,               # 0 to 4, high = frail
+    sppb      = SPPB_total_score,                                 # 0 to 12, low = poor
+    fall      = yes_no(falls_previous_year),                      # 1 = fell in the previous year
+    old       = as.integer(age >= 75)) |>                         # 1 = 75 years or older
+  as.data.frame()
+stopifnot(nrow(dat) == 1250)
+```
+
+# Research question
+
+Are kidney function and albuminuria linked to frailty, physical performance and cognitive impairment in older adults, independently of age, sex, comorbidity and medication burden? Is there a critical value at which this risk starts to rise? Can these measures help to identify early the older adults who need closer monitoring?
+
+# Dataset description
+
+[TODO]
+
+## Study and participants
+
+[TODO]
+
+## Codebook
+
+[TODO]
+
+## Missing values and unusual values
+
+[TODO]
+
+## Control variables and analysis plan
+
+[TODO]
+
+# Part 1. Association
+
+[TODO]
+
+## 1.1 Robust, prefrail and frail
+
+[TODO]
+
+## 1.2 Frailty index and Fried score
+
+[TODO]
+
+## 1.3 How the scores relate to each other
+
+[TODO]
+
+## 1.4 eGFR and the outcomes
+
+[TODO]
+
+## 1.5 ACR and the outcomes
+
+[TODO]
+
+## 1.6 Number of drugs
+
+[TODO]
+
+# Part 2. Critical value
+
+```{r kdigo}
+# Everybody with eGFR and ACR gets a KDIGO 2024 category and a KDIGO risk colour
+kd <- filter(dat, !is.na(GFR), !is.na(ACR))
+kd$G <- cut(kd$GFR, c(-Inf, 15, 30, 45, 60, 90, Inf), right = FALSE, labels = c("G5", "G4", "G3b", "G3a", "G2", "G1"))
+kd$A <- case_when(kd$ACR < 30 ~ "A1", kd$ACR <= 300 ~ "A2", TRUE ~ "A3")
+risk_of <- rbind(G1  = c("low", "moderate", "high"),       G2  = c("low", "moderate", "high"),
+                 G3a = c("moderate", "high", "very high"), G3b = c("high", "very high", "very high"),
+                 G4  = rep("very high", 3),                G5  = rep("very high", 3))
+colnames(risk_of) <- c("A1", "A2", "A3")
+risk_levels <- c("low", "moderate", "high", "very high")
+colour_of   <- c(low = "lowr", moderate = "modr", high = "highr", `very high` = "veryr")
+kd$risk <- factor(risk_of[cbind(as.character(kd$G), kd$A)], risk_levels)
+```
+
+Part 1 asked whether kidney function is linked to frailty. This part asks where the risk starts to rise. A critical value would be useful in practice, because a doctor could use it as a warning level. The KDIGO guideline already divides eGFR and ACR into categories to describe the risk of kidney disease [@kdigo2024]. Table \ref{tab:kdigo} shows how many of our participants are in each category. Most of them (`r sum(kd$risk == "low")` of `r format(nrow(kd), big.mark = ",")`) are in the low-risk group, and only `r sum(kd$GFR < 30)` have an eGFR below 30. These categories were not made to describe frailty. We therefore look for critical values in our own data and compare them with KDIGO.
+
+```{r kdigo-table, results="asis"}
+n_cell <- table(factor(kd$G, rownames(risk_of)), factor(kd$A, colnames(risk_of)))
+about  <- c(G1 = "90 or more & normal or high", G2 = "60--89 & mildly decreased", G3a = "45--59 & mildly to moderately decreased",
+            G3b = "30--44 & moderately to severely decreased", G4 = "15--29 & severely decreased", G5 = "below 15 & kidney failure")
+rows <- sapply(rownames(risk_of), \(g) paste0(g, " & ", about[g], " & ",
+               paste0("\\cellcolor{", colour_of[risk_of[g, ]], "}", n_cell[g, ], collapse = " & "), " \\\\"))
+cat("\\begin{table}[H]\\centering\\small",
+    "\\caption{Number of participants in each KDIGO category. The colours show the risk of kidney disease in KDIGO 2024.}\\label{tab:kdigo}",
+    "\\begin{tabular}{lllccc}\\toprule",
+    "\\multicolumn{3}{l}{eGFR (ml/min/1.73 m$^2$)} & \\multicolumn{3}{c}{ACR (mg/g)} \\\\",
+    " & & & A1: below 30 & A2: 30--300 & A3: above 300 \\\\ \\midrule",
+    rows, "\\bottomrule\\end{tabular}\\par\\smallskip",
+    "{\\footnotesize Risk: \\colorbox{lowr}{low} \\colorbox{modr}{moderate} \\colorbox{highr}{high} \\colorbox{veryr}{very high}}",
+    "\\end{table}", sep = "\n")
+```
+
+We first decide which scores count as a poor outcome (2.1). Then we look for a critical value of eGFR (2.2), and of ACR and the number of drugs (2.3). Finally, we ask whether the result for eGFR differs in people with diabetes (2.4).
+
+## 2.1 Which cut-offs of the Fried score, the SPPB and the MMSE define a poor outcome?
+
+**Question.** Before we look for a critical value of eGFR, we must decide which scores count as a poor outcome. The usual cut-offs are 3 or more for the Fried score [@fried2001], 8 or lower [@cruzjentoft2019] or 9 or lower [@chen2020] for the SPPB, and below 23.8 for the MMSE [@measso1993]. Our Fried score has four items instead of five, so we check whether these cut-offs also fit our data.
+
+**Method.** Our data do not tell us who is truly frail. We therefore ask from which score on a poor health event becomes more common. The main comparison is a fall in the previous year, one of the outcomes that the original study used to check the Fried score [@fried2001]. We repeat the analysis with an emergency department (ED) visited in the previous year and with age 75 or older. None of the three is a perfect measure of frailty, so we use them to check the published cut-offs, not to replace them.
+
+We try every cut-off of the Fried score and the SPPB. Each one divides the participants into a poor group and a better group. We choose the best cut-off in two ways:
+
+- **Regression tree** [@islr]: the cut-off that makes the people within each group as similar as possible. We use cross-validation to check if it stays after pruning.
+- **ROC curve**: the cut-off with the highest Youden index, which is sensitivity + specificity - 1 [@youden1950].
+
+```{r cut-functions}
+# d has two columns: score (Fried or SPPB) and event (1 = yes, 0 = no)
+
+# TREE: one cut, at least 30 people in each group (the same settings as in JASP)
+one_cut <- function(d)
+  rpart(event ~ score, data = d, method = "anova",
+        control = rpart.control(minsplit = 90, minbucket = 30, maxdepth = 1, cp = 0))$splits[1, "index"]
+
+# PRUNING: 10-fold cross-validation and the 1-SE rule. TRUE = the tree keeps at least one cut
+stays <- function(d) {
+  ct   <- rpart(event ~ score, data = d, method = "anova",
+                control = rpart.control(minsplit = 90, minbucket = 30, cp = 0, xval = 10))$cptable
+  best <- which.min(ct[, "xerror"])                               # tree size with the smallest error
+  size <- which(ct[, "xerror"] <= ct[best, "xerror"] + ct[best, "xstd"])[1]   # smallest tree that is almost as good
+  ct[size, "nsplit"] > 0
+}
+
+# ROC: sensitivity, specificity and Youden index of every cut-off
+all_cuts <- function(d, high_is_poor) {
+  values <- sort(unique(d$score))
+  cuts   <- if (high_is_poor) values[-1] else values[-length(values)]
+  bind_rows(lapply(cuts, function(k) {
+    poor <- if (high_is_poor) d$score >= k else d$score <= k      # TRUE = person is in the poor group
+    data.frame(cut = k, sens = mean(poor[d$event == 1]), spec = mean(!poor[d$event == 0]))
+  })) |> mutate(youden = sens + spec - 1)
+}
+
+# AUC: how often a person with the event has a poorer score than a person without it
+auc <- function(d, high_is_poor) {
+  r <- rank(if (high_is_poor) d$score else -d$score); n1 <- sum(d$event); n0 <- sum(1 - d$event)
+  (sum(r[d$event == 1]) - n1 * (n1 + 1) / 2) / (n1 * n0)
+}
+```
+
+```{r cut-run}
+dat$ed <- yes_no(raw$ED_visits_previous_year)                     # 1 = ED visit in the previous year
+score_name <- c(fried = "Fried score", sppb = "SPPB")
+event_name <- c(fall = "Fall", ed = "ED visit", old = "Age 75 or older")
+
+results <- list(); people <- list(); curves <- list()
+set.seed(2026)
+for (s in names(score_name)) for (e in names(event_name)) {       # 2 scores x 3 comparisons
+  d <- na.omit(data.frame(score = dat[[s]], event = dat[[e]]))    # everybody with both values
+  high <- s == "fried"                                            # Fried: high = poor; SPPB: low = poor
+  tab  <- all_cuts(d, high); id <- paste(s, e)
+  results[[id]] <- data.frame(s, e, n = nrow(d), events = sum(d$event), tree = one_cut(d),
+                              roc = tab$cut[which.max(tab$youden)], auc = auc(d, high),
+                              stays = mean(replicate(100, stays(d))))   # 100 different divisions into 10 folds
+  people[[id]] <- mutate(d, s = s, e = e); curves[[id]] <- mutate(tab, s = s, e = e)
+}
+results <- bind_rows(results); people <- bind_rows(people); curves <- bind_rows(curves)
+```
+
+```{r cut-fisher}
+# Falls in the poor group (1) and in the other group (0), with Fisher's exact test
+compare <- function(poor) {
+  ok <- !is.na(poor) & !is.na(dat$fall); p <- poor[ok]; f <- dat$fall[ok]
+  list(x1 = sum(f[p]), n1 = sum(p), p1 = sprintf("%.0f%%", 100 * mean(f[p])),
+       x0 = sum(f[!p]), n0 = format(sum(!p), big.mark = ","), p0 = sprintf("%.0f%%", 100 * mean(f[!p])),
+       text = sprintf("%.0f%% (%d of %d) had a fall, against %.0f%% (%d of %s) of the others", 100 * mean(f[p]), sum(f[p]), sum(p),
+                      100 * mean(f[!p]), sum(f[!p]), format(sum(!p), big.mark = ",")),
+       diff = 100 * (mean(f[p]) - mean(f[!p])), p = p_apa(fisher.test(table(p, f))$p.value))
+}
+fried3 <- compare(dat$fried >= 3); sppb8 <- compare(dat$sppb <= 8); sppb9 <- compare(dat$sppb <= 9)
+share_of <- function(k, what) sprintf("%.0f%%", 100 * filter(curves, s == "sppb", e == "fall", cut == k)[[what]])   # SPPB, falls
+auc_of <- function(score) filter(results, s == score, e == "fall")$auc
+```
+
+**Results.** Figure \ref{fig:cut-share} shows how many people had a fall in the previous year. We compared the group which people with a Fried score of 3 or more and people with a score of 0 to 2. In the first group, `r fried3$x1` of `r fried3$n1` people had a fall (`r fried3$p1`). In the second group, the ratio was `r fried3$x0` of `r fried3$n0` (`r fried3$p0`). Falls were therefore about twice as common in the first group (Fisher's `r fried3$p`). Both methods chose this cut-off (Table \ref{tab:cuts}), and with an ED visited or age 75 or older, the best cut-off was between 2 and 4.
+
+```{r cut-share, fig.width=6.4, fig.height=3.3, fig.cap="Share of people with a fall in the previous year for each score. n is the number of people with this score. Orange line is the cut-off chosen by the regression tree. The bold percentage shows the number of people with a fall in the group separated by the cut-off."}
+share <- people |> filter(e == "fall") |> mutate(score = ifelse(s == "sppb", pmax(score, 5), score)) |>
+  group_by(s, score) |> summarise(percent = 100 * mean(event), n = n(), .groups = "drop")
+one_score <- function(which, title, x_title, x_labels) {          # one figure per score, because the two scales are different
+  line <- filter(results, s == which, e == "fall")$tree
+  d <- filter(people, s == which, e == "fall")
+  label <- function(side) sprintf("%d of %s\n(%.0f%%)", sum(side$event), format(nrow(side), big.mark = ","), 100 * mean(side$event))
+  d_share <- filter(share, s == which)
+  ends <- range(d_share$score)
+  x_labels <- paste0(x_labels, "\nn=", d_share$n)                # number of people under each score
+  ggplot(d_share, aes(score, percent)) +
+    geom_vline(xintercept = line, colour = "#d95f02", linewidth = 1) +
+    annotate("text", x = c(mean(c(ends[1], line)), mean(c(line, ends[2]))), y = 80, size = 3.2, fontface = "bold", lineheight = 0.95,
+             label = c(label(filter(d, score < line)), label(filter(d, score > line)))) +
+    geom_line(colour = "#1F5673") + geom_point(colour = "#1F5673", size = 1.8) +
+    geom_label(aes(label = sprintf("%.0f%%", percent)), vjust = -0.35, size = 3, label.size = 0, label.padding = unit(0.08, "lines")) +
+    scale_x_continuous(breaks = d_share$score, labels = x_labels, expand = expansion(add = 0.4)) +
+    scale_y_continuous(limits = c(0, 88), breaks = c(0, 20, 40, 60)) +
+    labs(title = title, x = x_title, y = "People with a fall (%)") +
+    theme(panel.grid.minor = element_blank(), plot.title = element_text(face = "bold", size = 11),
+          axis.text.x = element_text(size = 7.5))
+}
+grid::grid.newpage(); grid::pushViewport(grid::viewport(layout = grid::grid.layout(1, 2, widths = c(1, 1.2))))
+print(one_score("fried", "A. Fried score", "0 = robust, 4 = most frail", 0:4), vp = grid::viewport(layout.pos.col = 1))
+print(one_score("sppb", "B. SPPB", "0 = poorest, 12 = best performance", c("0-5", 6:12)), vp = grid::viewport(layout.pos.col = 2))
+```
+
+```{r cut-table}
+words <- function(s, k) ifelse(s == "fried", paste(k, "or more"), paste(k, "or lower"))
+results |>
+  mutate(tree = ifelse(s == "fried", ceiling(tree), floor(tree))) |>      # 2.5 on the Fried score means 3 or more
+  transmute(Score = ifelse(duplicated(s), "", score_name[s]), Comparison = event_name[e],
+            `Regression tree` = words(s, tree), `ROC curve` = words(s, roc), AUC = sprintf("%.2f", auc)) |>
+  knitr::kable(format = "latex", booktabs = TRUE, linesep = c("", "", "\\addlinespace"), align = "llllr",
+               caption = "\\label{tab:cuts}Best cut-off of each score, chosen with the regression tree and with the ROC curve.")
+```
+
+```{r sppb-numbers}
+# Numbers for the SPPB cut-offs 8 and 9, with falls
+cut_numbers <- function(g) {                                   # g = result of compare() from the chunk cut-fisher
+  n0 <- as.numeric(gsub(",", "", g$n0))                        # people above the cut-off
+  falls <- g$x1 + g$x0; no_falls <- g$n1 + n0 - falls          # all people with and without a fall
+  above <- n0 - g$x0                                           # no fall and above the cut-off
+  list(falls = falls, no_falls = no_falls, above = above,
+       sens = sprintf("%.0f%%", 100 * g$x1 / falls), spec = sprintf("%.0f%%", 100 * above / no_falls),
+       youden = sprintf("%.2f", g$x1 / falls + above / no_falls - 1))
+}
+c8 <- cut_numbers(sppb8); c9 <- cut_numbers(sppb9)
+```
+
+For the SPPB, five of the six results were 9 or lower. Only the tree with falls chose 8 or lower (Table \ref{tab:cuts}). Therefore, we compared these two cut-offs for falls (Table \ref{tab:sppb89}). Each cut-off divides people into a low-score group and a high-score group. A good cut-off places people with a fall in the low-score group, and people without a fall in the high-score group.
+
+Sensitivity is the percentage of people with a fall who were correctly identified in the low-score group. It was `r c9$sens` with a cut-off of 9 (`r sppb9$x1` of `r c9$falls`) and `r c8$sens` with a cut-off of 8 (`r sppb8$x1` of `r c8$falls`). Specificity is the percentage of people without a fall who were correctly identified in the high-score group. It was `r c9$spec` with a cut-off of 9 (`r c9$above` of `r c9$no_falls`) and `r c8$spec` with a cut-off of 8 (`r c8$above` of `r c8$no_falls`). A cut-off of 9 therefore correctly identified more people with a fall, and a cut-off of 8 correctly excluded more people without a fall. With both cut-offs, falls were more common in the low-score group than in the high-score group (Fisher's both `r sppb8$p`).
+
+```{r sppb-table}
+stopifnot(sppb8$p == sppb9$p)                                  # the text gives one p-value for both cut-offs
+cut_column <- function(g, n) c(sprintf("%d of %d (%s)", g$x1, n$falls, n$sens), sprintf("%d of %d (%s)", n$above, n$no_falls, n$spec), n$youden,
+                            sprintf("%d of %d (%s)", g$x1, g$n1, g$p1), sprintf("%d of %s (%s)", g$x0, g$n0, g$p0))
+data.frame(c("Sensitivity: fall, correctly in the low-score group",
+             "Specificity: no fall, correctly in the high-score group",
+             "Youden index (sensitivity + specificity - 1)",
+             "People with a fall in the low-score group", "People with a fall in the high-score group"),
+           cut_column(sppb8, c8), cut_column(sppb9, c9)) |>
+  knitr::kable(format = "latex", booktabs = TRUE, linesep = c("", "", "\\addlinespace", "", ""), align = "lrr",
+               col.names = c("", "8 or lower", "9 or lower"),
+               caption = "\\label{tab:sppb89}Two cut-offs of the SPPB, compared for falls in the previous year. Low-score group is defined as people with a score at or below the cut-off. High-score group is defined as people with a score higher than the cut-off.")
+```
+
+The scores separated people with and without a fall only weakly (AUC `r sprintf("%.2f", auc_of("fried"))` for the Fried score and `r sprintf("%.2f", auc_of("sppb"))` for the SPPB). The cut-offs for falls and ED visits did not stay after pruning.
+
+**Interpretation.** Falls were about twice as common in people with a Fried score of 3 or more. The usual cut-off therefore also fits our score with four items. For the SPPB, our data give more support to 9 than to 8. This support comes mostly from the additional comparisons. For falls, the choice depends on the purpose. To screen for people at risk, 9 is better, because it misses fewer of them. To define a poor outcome, 8 is better, because the poor group is more clearly different from the others. The evidence is weak in general. Many people with a poor score did not fall, and many people who fell had a good score. Therefore, we keep the published cut-off in part 2 and 3, a Fried score of 3 or more and an SPPB of 8 or lower [@cruzjentoft2019], because we need a clear definition of a poor outcome and our participants are European. However, part 4 will repeat the analysis with 2 or more and 9 or lower. For the MMSE we use the published cut-off, because the score is already corrected for age and education.
+
+## 2.2 Is there an eGFR value below which the risk of a poor outcome starts to rise?
+
+**Method.** We used the full scores of the Fried score, the SPPB, the PASE and the MMSE. We looked for a critical value of eGFR via a natural cubic spline and regression trees.
+
+We first test weather the relationship between eGFR and the outcome follows a curve. We used linear regression and controlled for age, sex, education, income, smoking, diabetes and BMI.
+
+H0: The relationship between eGFR and the outcome is a straight line.
+
+H1: The relationship between eGFR and the outcome is not a straight line.
+
+1. We fitted two models, one with a straight line for eGFR, and one with a curve (a natural cubic spline [@harrell2015]). We compared them with an F test. A significant p-value means that the curve fits better.
+2. Only if the curve fitted better, we looked for the eGFR value where the slope changes. We replaced the curve with two straight lines that meet at one point, and chose the point with the best fit [@muggeo2003]. We repeated this in 1,000 re-samples of the data to get a 95% interval.
+
+Secondly, we used regression trees. A tree tries every eGFR value and chooses the cut where the two groups people with a low and a high eGFR differ most. We checked whether the cut stays after pruning. We made two trees for each outcome.
+
+3. The first tree compared the scores of people with a low and a high eGFR. It did not control for other variables. However, people with a low eGFR are also older, so this cut could reflect age and not eGFR.
+4. The second tree controlled for age, sex, education, income, smoking, diabetes and BMI. We first used these variables without eGFR, to predict the score of each person. We then calculated the residual. The second tree again compared people with a low and a high eGFR, but it used the residuals and not the scores.
+
+If a cut stays in the first tree but not in the second tree, it may largely reflect age or the other control variables and not eGFR itself.
+
+We did every analysis twice. With all people, and without the `r sum(dat$GFR < 15, na.rm = TRUE)` people with an eGFR below 15. KDIGO defines this range as kidney failure, the most severe category [@kdigo2024]. This group is very small (`r sum(dat$GFR < 15, na.rm = TRUE)` of `r format(sum(!is.na(dat$GFR)), big.mark = ",")` people with an eGFR value), but it lies at the end of the eGFR range, where a few people can change the shape of the curve. We call a critical value robust only if it appears in both analyses and also when we control for the other variables.
+
+```{r bend-functions}
+library(car)                                                   # robust standard errors
+dat <- dat |> mutate(log_pase = log(PASE + 1), mmse = MMSE_total, log2_ACR = log2(ACR))
+
+# Two extra columns turn a straight line into a smooth curve (natural spline, knots at the thirds of the data)
+add_curve <- function(d, x) {
+  k <- quantile(d[[x]], c(0, 1/3, 2/3, 1), na.rm = TRUE, names = FALSE)
+  part <- function(j) pmax(d[[x]] - k[j], 0)^3 / (k[4] - k[j])
+  d[[paste0(x, "_c1")]] <- (part(1) - part(3)) / 1000
+  d[[paste0(x, "_c2")]] <- (part(2) - part(3)) / 1000
+  d
+}
+for (x in c("GFR", "log2_ACR", "meds", "age")) dat <- add_curve(dat, x)
+no_failure <- filter(dat, is.na(GFR) | GFR >= 15)              # without eGFR below 15
+
+controls <- "age + age_c1 + age_c2 + sex + education + income + smoking + diabetes + BMI_calculated"
+complete <- function(d, y, x, controls)                        # everybody with all variables of this model
+  d[complete.cases(d[c(y, x, all.vars(as.formula(paste("~", controls))))]), ]
+
+# Is a curve better than a straight line? F test with robust standard errors (HC3)
+bend_model <- function(d, y, x, controls)
+  lm(as.formula(paste0(y, " ~ ", x, " + ", x, "_c1 + ", x, "_c2 + ", controls)), complete(d, y, x, controls))
+bend_p <- function(d, y, x, controls)
+  linearHypothesis(bend_model(d, y, x, controls), paste0(x, c("_c1", "_c2"), " = 0"), white.adjust = "hc3")[["Pr(>F)"]][2]
+
+# Where do two straight lines meet? Try every eGFR value with at least 30 people on each side, keep the best fit
+break_at <- function(m, y, controls) {
+  values <- sort(m$GFR); tries <- seq(ceiling(values[30]), floor(values[length(values) - 29]), 1)
+  line <- qr(model.matrix(as.formula(paste("~ GFR +", controls)), m))            # model with one straight line
+  extra <- qr.resid(line, sapply(tries, function(k) pmax(k - m$GFR, 0)))          # extra slope below the value k
+  tries[which.max(colSums(extra * qr.resid(line, m[[y]]))^2 / colSums(extra^2))]
+}
+break_ci <- function(d, y) {
+  m <- complete(d, y, "GFR", controls); set.seed(2026)
+  again <- replicate(1000, break_at(m[sample(nrow(m), replace = TRUE), ], y, controls))
+  c(break_at(m, y, controls), quantile(again, c(.025, .975), names = FALSE))
+}
+
+# Tree: first cut, and does it stay after pruning? (one_cut and stays come from Section 2.1)
+tree <- function(outcome, x) {
+  d <- na.omit(data.frame(event = outcome, score = x)); set.seed(2026)
+  list(cut = one_cut(d), stays = mean(replicate(100, stays(d))) > 0.5)
+}
+tree_range <- function(outcome, x) {                           # middle 95% of the cuts in 1,000 resamples
+  d <- na.omit(data.frame(event = outcome, score = x)); set.seed(2026)
+  quantile(replicate(1000, one_cut(d[sample(nrow(d), replace = TRUE), ])), c(.025, .975), names = FALSE)
+}
+tree_controlled <- function(d, y, x, controls) {               # the same tree on the residuals
+  m <- complete(d, y, x, controls)
+  tree(resid(lm(as.formula(paste(y, "~", controls)), m)), m[[x]])
+}
+```
+
+```{r egfr-run, cache=TRUE}
+# Slow (about one minute), so the result is saved. After a change in the data, delete the folder frasnet_report_cache
+outcomes <- c(fried = "Fried score", sppb = "SPPB", log_pase = "PASE", mmse = "MMSE")
+egfr <- bind_rows(lapply(names(outcomes), function(y) {
+  raw_all <- tree(dat[[y]], dat$GFR); raw_no <- tree(no_failure[[y]], no_failure$GFR)
+  con_all <- tree_controlled(dat, y, "GFR", controls); con_no <- tree_controlled(no_failure, y, "GFR", controls)
+  data.frame(y, n = nrow(complete(dat, y, "GFR", controls)), p_all = bend_p(dat, y, "GFR", controls),
+             p_no = bend_p(no_failure, y, "GFR", controls), cut = raw_all$cut, cut_no = raw_no$cut,
+             raw_all = raw_all$stays, raw_no = raw_no$stays, con_all = con_all$stays, con_no = con_no$stays)
+}))
+sppb_break <- break_ci(dat, "sppb"); sppb_break_no <- break_ci(no_failure, "sppb")
+```
+
+```{r egfr-spread}
+# Is the spread of the residuals constant? Score test for each outcome; we report the largest p-value
+spread_p <- max(sapply(names(outcomes), function(y) ncvTest(bend_model(dat, y, "GFR", controls))$p))
+```
+
+```{r egfr-checks}
+e <- function(outcome) filter(egfr, y == outcome)                       # one row of the results
+simple <- lm(fried ~ GFR + age + sex + education + income + smoking + diabetes + BMI_calculated, dat)
+max_vif  <- max(vif(simple)[, 1])
+max_cook <- max(sapply(names(outcomes), function(y) max(cooks.distance(bend_model(dat, y, "GFR", controls)))))
+# Is the spread of the residuals constant? Score test for each outcome; we report the largest p-value
+spread_p <- max(sapply(names(outcomes), function(y) ncvTest(bend_model(dat, y, "GFR", controls))$p))
+have   <- filter(dat, !is.na(fried), !is.na(GFR)); low <- have$GFR < e("fried")$cut
+frail  <- function(who) sprintf("%.0f%%", 100 * mean(have$fried[who] >= 3))
+```
+
+**Assumption check.** The variables in the model overlapped little (largest VIF = `r sprintf("%.2f", max_vif)`, where 1 means no overlap). No single person had a strong influence on the results (largest Cook's distance = `r sprintf("%.2f", max_cook)`). The spread of the residuals was not constant (`r p_apa(spread_p)` for all four outcomes), so we used robust standard errors in the F test.
+
+```{r egfr-breaks, cache=TRUE}
+fried_break <- break_ci(dat, "fried"); pase_break <- break_ci(dat, "log_pase")      # turning points, as for the SPPB
+ci <- function(b) sprintf("%.0f [%.0f, %.0f]", b[1], b[2], b[3])
+```
+
+**Results.** Table \ref{tab:egfr} shows the results. For the SPPB, the curve fitted better than the straight line in both analyses. The slope changed at an eGFR of `r sppb_break[1]`, but the interval was wide (95% CI [`r round(sppb_break[2])`, `r round(sppb_break[3])`]), so we cannot say exactly where. For the Fried score and the PASE, the curve was better only with all people and not without the people with an eGFR below 15. These two results therefore depend on a few people. For the MMSE, there was no evidence of a curve.
+
+```{r egfr-table}
+p2  <- function(p) sub("^p = ", "", sub("^p < ", "< ", p_apa(p)))
+n_no <- sapply(egfr$y, function(y) nrow(complete(no_failure, y, "GFR", controls)))   # people without eGFR below 15
+all_people <- with(egfr, data.frame(y, People = "All people", n, p = p_all, tree1 = ifelse(raw_all, round(cut), "none"),
+                                    tree2 = ifelse(con_all, "yes", "none")))
+without    <- with(egfr, data.frame(y, People = "Without eGFR below 15", n = n_no, p = p_no, tree1 = ifelse(raw_no, round(cut_no), "none"),
+                                    tree2 = ifelse(con_no, "yes", "none")))
+turning <- c("fried All people" = ci(fried_break), "sppb All people" = ci(sppb_break), "log_pase All people" = ci(pase_break),
+             "sppb Without eGFR below 15" = ci(sppb_break_no))
+both <- bind_rows(all_people, without) |> arrange(match(y, names(outcomes)), People) |>          # two rows for each outcome
+  mutate(slope = ifelse(p < .05, turning[paste(y, People)], "--"))                                # step 2 only if the curve is better
+stopifnot(!is.na(both$slope))
+both |> transmute(Outcome = ifelse(duplicated(y), "", outcomes[y]), People, n = format(n, big.mark = ","), `p-value` = p2(p),
+                  `Slope change [95% CI]` = slope, `Tree 1` = tree1, `Tree 2` = tree2) |>
+  knitr::kable(format = "latex", booktabs = TRUE, linesep = c("", "\\addlinespace"), align = "llrrrrr", row.names = FALSE,
+               caption = "\\label{tab:egfr}Critical value of eGFR. p-value: F test, curve against straight line. Slope change: eGFR value where the slope changes, only if the curve is better. Tree 1: cut without control variables. Tree 2: cut on the residuals. None: no cut stays after pruning. n: people in the regression.")
+```
+
+The tree gave the same cut at an eGFR of `r round(e("fried")$cut)` for the Fried score and the SPPB. The cut stayed after pruning, also without the people with an eGFR below 15. Below it, `r frail(low)` of the people were frail, against `r frail(!low)` above it. But the people below the cut were also older (`r round(mean(have$age[low]))` against `r round(mean(have$age[!low]))` years on average). When we controlled for age and the other variables, no cut stayed for any outcome. Figure \ref{fig:egfr-curve} shows where these values lie for the Fried score and the SPPB. They are possible critical values only, because none of them was robust.
+
+```{r egfr-curve, fig.width=6.4, fig.height=3, fig.cap="Where the possible critical values of eGFR lie. Blue line: average predicted score when we control for the other variables, with its 95\\% confidence band (all people). Dashed line: cut of the first tree, which does not control for other variables. Solid orange line: eGFR value where the slope changes."}
+grid_x <- seq(5, 100, 1); knots <- quantile(dat$GFR, c(0, 1/3, 2/3, 1), na.rm = TRUE, names = FALSE)
+curve_at <- function(x, k, name) { part <- function(j) pmax(x - k[j], 0)^3 / (k[4] - k[j])
+  setNames(data.frame((part(1) - part(3)) / 1000, (part(2) - part(3)) / 1000), paste0(name, c("_c1", "_c2"))) }
+average_curve <- function(y, title) {                          # only eGFR changes, the other variables stay at their average
+  m <- bend_model(dat, y, "GFR", controls)
+  X <- matrix(colMeans(model.matrix(m)), length(grid_x), length(coef(m)), byrow = TRUE, dimnames = list(NULL, names(coef(m))))
+  X[, c("GFR", "GFR_c1", "GFR_c2")] <- as.matrix(cbind(GFR = grid_x, curve_at(grid_x, knots, "GFR")))
+  fit <- drop(X %*% coef(m)); se <- sqrt(rowSums((X %*% hccm(m, type = "hc3")) * X))
+  data.frame(title, GFR = grid_x, fit, low = fit - 1.96 * se, high = fit + 1.96 * se)
+}
+titles <- c("A. Fried score (high = frail)", "B. SPPB (low = poor)")
+curves2 <- bind_rows(average_curve("fried", titles[1]), average_curve("sppb", titles[2]))
+cuts2 <- data.frame(title = titles, tree = round(c(e("fried")$cut, e("sppb")$cut)), slope = c(fried_break[1], sppb_break[1]))
+ggplot(curves2, aes(GFR, fit)) + geom_ribbon(aes(ymin = low, ymax = high), fill = "#1F5673", alpha = 0.18) +
+  geom_line(colour = "#1F5673", linewidth = 1) +
+  geom_vline(aes(xintercept = tree), cuts2, linetype = "dashed", colour = "grey25", linewidth = 0.7) +
+  geom_vline(aes(xintercept = slope), cuts2, colour = "#d95f02", linewidth = 0.9) +
+  geom_text(aes(tree - 1.5, Inf, label = paste("tree:", tree)), cuts2, hjust = 1, vjust = 1.5, size = 3.2, colour = "grey25") +
+  geom_text(aes(slope + 1.5, Inf, label = paste("slope change:", slope)), cuts2, hjust = 0, vjust = 1.5, size = 3.2, colour = "#a84600") +
+  facet_wrap(~ title, scales = "free_y") + scale_y_continuous(expand = expansion(mult = c(0.05, 0.18))) +
+  labs(x = "eGFR", y = "Average predicted score") + theme(panel.grid.minor = element_blank(), panel.spacing = unit(7, "mm"))
+```
+
+**Interpretation.** At first sight, an eGFR of about 53 looks like a critical value. It lies between the KDIGO values of 45 and 60. But people below this value are also about six years older, and the cut disappears when we control for age and the other variables. Therefore, the difference between the two groups cannot be assigned to eGFR alone. For physical performance (SPPB) there is evidence that the slope changes, but the 95\% confident interval is wide. For frailty, this evidence depends on the few people with an eGFR below 15. We found no robust critical value of eGFR.
+
+## 2.3 Is there a critical value for ACR or for the number of drugs?
+
+In this section, we look for a critical value of ACR and of the number of drugs. ACR is the second kidney measure and the number of drugs shows the medication burden. The question is the same as for eGFR, so we used the same four steps as in Section 2.2, with the Fried score as the outcome.
+
+There were two differences. First, a few people have a very high ACR, so we used log2(ACR), one unit more means that ACR doubles. Second, for the number of drugs, we also controlled for hypertension, heart disease, stroke, eGFR and ACR, because people with these conditions take more drugs.
+
+```{r acr-drugs, cache=TRUE}
+controls_drugs <- paste(controls, "+ hypertension + heart_disease + stroke + GFR + log2_ACR")
+analyse <- function(d, people_label, x) {                      # all steps for one variable and one group of people
+  use <- if (x == "meds") controls_drugs else controls
+  first <- tree(d$fried, d[[x]]); second <- tree_controlled(d, "fried", x, use)
+  line <- lm(as.formula(paste("fried ~", x, "+", use)), complete(d, "fried", x, use))       # straight line
+  est <- coef(line)[[x]]; se <- sqrt(hccm(line, type = "hc3")[x, x])
+  data.frame(x, People = people_label, n = nobs(line), p = bend_p(d, "fried", x, use), est, low = est - 1.96 * se, high = est + 1.96 * se,
+             cut1 = first$cut, stays1 = first$stays, stays2 = second$stays)
+}
+other <- bind_rows(lapply(c("log2_ACR", "meds"), function(x)
+  bind_rows(analyse(dat, "All people", x), analyse(no_failure, "Without eGFR below 15", x))))
+```
+
+```{r acr-drugs-text}
+line_of <- function(v) with(filter(other, x == v, People == "All people"), sprintf("%.2f points (95%% CI [%.2f, %.2f])", est, low, high))
+many <- filter(dat, !is.na(fried), !is.na(meds)); drug_cut <- ceiling(filter(other, x == "meds")$cut1[1]); above <- many$meds >= drug_cut
+frail_of <- function(who) sprintf("%d of %s (%.0f%%)", sum(many$fried[who] >= 3), format(sum(who), big.mark = ","), 100 * mean(many$fried[who] >= 3))
+stopifnot(other$p > .05)                                       # step 2 is not needed; the text below says this
+```
+
+**Results.** Table \ref{tab:other} shows the results. For both ACR and the number of drugs, the curve was not better than the straight line. Therefore, we did not look for a value where the slope changes. The Fried score was higher by `r line_of("log2_ACR")` when ACR doubled and by `r line_of("meds")` with each additional drug when we controlled for the other variables.
+
+```{r other-table}
+other |> transmute(Variable = ifelse(duplicated(x), "", c(log2_ACR = "ACR", meds = "Number of drugs")[x]), People, n = format(n, big.mark = ","),
+                   `p-value` = p2(p), `Slope [95% CI]` = sprintf("%.2f [%.2f, %.2f]", est, low, high),
+                   `Tree 1` = ifelse(stays1, paste(ceiling(cut1), "or more"), "none"), `Tree 2` = ifelse(stays2, "yes", "none")) |>
+  knitr::kable(format = "latex", booktabs = TRUE, linesep = c("", "\\addlinespace"), align = "llrrrrr", row.names = FALSE,
+               caption = "\\label{tab:other}Critical values of ACR and the number of drugs for the Fried score. p-value: F test, curve against straight line. Slope: change in the Fried score when ACR doubles, or with one more drug. Tree 1: cut without control variables. Tree 2: cut on the residuals. None: no cut stays after pruning. n: people in the regression.")
+```
+
+For ACR, no cut stayed after pruning. For the number of drugs, the first tree chose `r drug_cut` or more, and this cut stayed in both analyses. Among the people with `r drug_cut` or more drugs, `r frail_of(above)` were frail. Among the people with fewer drugs, it was `r frail_of(!above)`. When we controlled for the other variables, no cut stayed.
+
+**Interpretation.** People with a higher ACR or with more drugs had a slightly higher Fried score, but we found no clear cut-off where the score becomes higher. A cut at `r drug_cut` drugs is close to the usual definition of polypharmacy, which is five or more [@gnjidic2012]. However, this cut disappeared when we controlled for age, diseases and the other variables. Therefore, we found no robust critical value of ACR or of the number of drugs. The results do not show that drugs lead to frailty, because people in poor health also need more drugs.
+
+## 2.4 Does the link between eGFR and frailty differ between people with and without diabetes?
+
+In Section 2.2, we controlled for diabetes. The model then has one slope of eGFR for everybody, with and without diabetes. Here we check whether this is reasonable.
+
+H0: The slope of eGFR is the same in people with and without diabetes.
+
+H1: The slope of eGFR is different in the two groups.
+
+**Method.** We used the straight-line model of Section 2.2, with the Fried score as the outcome and the same control variables. We added an interaction between eGFR and diabetes, so each group has its own slope. The F test of the interaction compares the two slopes. We did not look for a critical value in each group, because the group with diabetes is small.
+
+```{r diabetes}
+diabetes_test <- function(d, people_label) {
+  m <- complete(d, "fried", "GFR", controls); m$no_diabetes <- 1 - m$diabetes
+  a <- lm(as.formula(paste("fried ~ GFR * diabetes +", controls)), m)                        # slope of GFR = people without diabetes
+  b <- lm(as.formula(paste("fried ~ GFR * no_diabetes +", sub("diabetes + ", "", controls, fixed = TRUE))), m)  # slope = people with diabetes
+  lower10 <- function(model) { se <- sqrt(hccm(model, type = "hc3")["GFR", "GFR"]); est <- -10 * coef(model)[["GFR"]]
+    sprintf("%.3f [%.3f, %.3f]", est, est - 19.6 * se, est + 19.6 * se) }                    # for 10 units lower eGFR
+  data.frame(People = people_label, Group = c("With diabetes", "Without diabetes"), n = c(sum(m$diabetes == 1), sum(m$diabetes == 0)),
+             low = c(sum(m$diabetes == 1 & m$GFR < 60), sum(m$diabetes == 0 & m$GFR < 60)), slope10 = c(lower10(b), lower10(a)),
+             p = linearHypothesis(a, "GFR:diabetes = 0", white.adjust = "hc3")[["Pr(>F)"]][2])
+}
+dia <- bind_rows(diabetes_test(dat, "All people"), diabetes_test(no_failure, "Without eGFR below 15"))
+stopifnot(dia$p > .05)                                         # the text below says that the difference is not significant
+```
+
+**Results.** Table \ref{tab:diabetes} shows the results. With a lower eGFR, the Fried score was slightly higher in both groups, but both confidence intervals include 0. The slope was steeper in people with diabetes, but the difference between the two slopes was not statistically significant (`r p_apa(dia$p[1])`). Without the people with an eGFR below 15, the conclusion was the same (`r p_apa(dia$p[3])`).
+
+```{r diabetes-table}
+dia |> transmute(People = ifelse(duplicated(People), "", People), Group, n = format(n, big.mark = ","), `eGFR below 60` = low,
+                 `Slope [95% CI]` = slope10, `p-value` = ifelse(duplicated(p), "", p2(p))) |>
+  knitr::kable(format = "latex", booktabs = TRUE, linesep = c("", "\\addlinespace"), align = "llrrrr", row.names = FALSE,
+               caption = "\\label{tab:diabetes}eGFR and the Fried score in people with and without diabetes. Slope: change in the Fried score when eGFR is 10 units lower. p-value: F test of the interaction, which compares the two slopes. n: people in the regression.")
+```
+
+**Interpretation.** We found no clear evidence that the link between eGFR and frailty is different in people with diabetes. Therefore, we kept one slope for everybody, as in Section 2.2. However, only `r dia$n[1]` people in this analysis have diabetes, and only `r dia$low[1]` of them have an eGFR below 60. With so few people, we could easily miss a real difference.
+
+# Part 3. Early identification
+
+In Part 2, we found no robust critical value. A measure can still help to find the people who need closer monitoring. In this part, we test this in three ways: with models (3.1), with simple rules (3.2), and with a combination of factors (3.3). A person has a poor outcome if the Fried score is 3 or more (frail), or if the SPPB is 8 or lower (low SPPB).
+
+## 3.1 Which model is best for early identification?
+
+**Question.** Which information does a doctor need to identify people with a poor outcome: only age and sex, also the kidney measures, or more?
+
+**Method.** We used logistic regression, because the outcome is yes or no. We compared five models with the same people:
+
+1. age and sex;
+2. model 1 with eGFR and ACR;
+3. model 2 with the number of drugs;
+4. model 3 with all other variables (hypertension, heart disease, stroke, diabetes, education, income, smoking and BMI);
+5. model 4 without eGFR and ACR. This model shows whether the kidney measures are needed when we know everything else.
+
+We chose the best model with two kinds of criteria:
+
+- **AIC and BIC** show how well a model fits, with a penalty for each variable. Lower is better. The penalty of the BIC is stronger.
+- **AUC, sensitivity and specificity** show how well a model identifies people. The AUC is the probability that a person with a poor outcome gets a higher predicted risk than a person without it (0.5 = no better than chance, 1 = perfect). For sensitivity and specificity, the model selects everybody with a predicted risk above the average risk of the whole group.
+
+A model often looks too good for the people it was built with. For the AUC, sensitivity and specificity, we therefore used 10-fold cross-validation: we built the model with nine tenths of the people and tested it on the last tenth. We did this for each tenth and repeated everything 10 times.
+
+```{r early-functions}
+# The four yes/no outcomes: the first two are used in Part 3, the last two in Section 4.1
+events <- c(frail3 = "Fried 3 or more", low8 = "SPPB 8 or lower", frail2 = "Fried 2 or more", low9 = "SPPB 9 or lower")
+dat <- mutate(dat, frail3 = as.integer(fried >= 3), frail2 = as.integer(fried >= 2),
+              low8 = as.integer(sppb <= 8), low9 = as.integer(sppb <= 9))
+no_failure <- filter(dat, is.na(GFR) | GFR >= 15)
+steps <- c("Age and sex" = "age + age_c1 + age_c2 + sex")
+steps["+ eGFR and ACR"]    <- paste(steps[1], "+ GFR + log2_ACR")
+steps["+ number of drugs"] <- paste(steps[2], "+ meds")
+others <- "hypertension + heart_disease + stroke + diabetes + education + income + smoking + BMI_calculated"
+steps["+ all other variables"] <- paste(steps[3], "+", others)
+steps["Model 4 without eGFR and ACR"] <- paste(steps[1], "+ meds +", others)
+everybody <- function(d, y) d[complete.cases(d[c(y, all.vars(as.formula(paste("~", steps[4]))))]), ]   # same people in all models
+
+# Cross-validation: 10 parts, repeated 10 times. Each part has the same share of people with the event
+make_folds <- function(y) { set.seed(2026)
+  sapply(1:10, function(r) { part <- integer(length(y)); for (g in 0:1) part[y == g] <- sample(rep_len(1:10, sum(y == g))); part }) }
+new_people <- function(d, folds, fit) sapply(1:10, function(r) { p <- numeric(nrow(d))      # predictions for people the model has not seen
+  for (k in 1:10) { test <- folds[, r] == k; p[test] <- fit(d[!test, ], d[test, ]) }; p })
+auc_of_pred <- function(p, y) { r <- rank(p); n1 <- sum(y); (sum(r[y == 1]) - n1 * (n1 + 1) / 2) / (n1 * (length(y) - n1)) }
+auc_new <- function(p, y, folds, who = seq_along(y))                                       # AUC in each test part, then the average
+  mean(sapply(1:10, function(r) { part <- folds[who, r]; sapply(1:10, function(k) { i <- who[part == k]
+    if (length(unique(y[i])) < 2) NA else auc_of_pred(p[i, r], y[i]) }) }), na.rm = TRUE)
+logistic <- function(y, rhs) function(train, test)
+  predict(glm(as.formula(paste(y, "~", rhs)), binomial, train), test, type = "response")
+
+measure <- function(flag, event) { ok <- !is.na(flag) & !is.na(event); f <- flag[ok]; e1 <- event[ok] == 1          # flag = the person is selected
+  data.frame(n = sum(ok), flagged = sum(f), hit = sum(f & e1), events = sum(e1), rest = sum(!f & !e1), others = sum(!e1),
+             sens = mean(f[e1]), spec = mean(!f[!e1]), ppv = mean(e1[f]), npv = mean(!e1[!f])) }
+auc_steps <- function(d, y) {
+  m <- everybody(d, y); event <- m[[y]]; folds <- make_folds(event)
+  p <- lapply(steps, function(s) new_people(m, folds, logistic(y, s)))
+  auc <- sapply(p, auc_new, y = event, folds = folds)
+  set.seed(2026); boot <- t(replicate(500, { who <- sample(nrow(m), replace = TRUE); sapply(p, auc_new, y = event, folds = folds, who = who) }))
+  chosen <- sapply(p, function(x) rowMeans(sapply(1:10, function(r) unlist(measure(x[, r] >= mean(event), event)))))   # above the average risk
+  fits <- lapply(steps, function(s) glm(as.formula(paste(y, "~", s)), binomial, m))
+  list(y = y, n = nrow(m), events = sum(event), pred = p, truth = event, p_kidney = anova(fits[[5]], fits[[4]], test = "Chisq")[["Pr(>Chi)"]][2],
+       table = data.frame(step = names(steps), aic = sapply(fits, AIC), bic = sapply(fits, BIC), auc, low = apply(boot, 2, quantile, .025),
+                          high = apply(boot, 2, quantile, .975), sens = chosen["sens", ], spec = chosen["spec", ], ppv = chosen["ppv", ],
+                          selected = chosen["flagged", ] / chosen["n", ], row.names = NULL))
+}
+```
+
+```{r early-auc, cache=TRUE, cache.extra=list(dat, steps, lapply(list(auc_steps, measure, make_folds, new_people, auc_new, logistic), deparse))}
+# Slow (about two minutes), so the result is saved. It is calculated again when the data or a function changes (cache.extra)
+auc_all <- lapply(setNames(names(events), names(events)), function(y) auc_steps(dat, y))
+auc_no  <- lapply(c(frail3 = "frail3", low8 = "low8"), function(y) auc_steps(no_failure, y))         # without eGFR below 15
+```
+
+```{r early-auc-text}
+pct    <- function(x) sprintf("%.0f%%", 100 * x)
+auc_is <- function(r, i) sprintf("%.2f", r$table$auc[i])
+of     <- function(y, i, what, r = auc_all) r[[y]]$table[[what]][i]
+two_y  <- c("frail3", "low8")
+stopifnot(sapply(two_y, function(y) which.min(auc_all[[y]]$table$aic)) == 5, sapply(two_y, function(y) which.min(auc_no[[y]]$table$aic)) == 5,
+          abs(sapply(two_y, function(y) of(y, 4, "auc") - of(y, 5, "auc"))) < .01, sapply(two_y, function(y) auc_all[[y]]$p_kidney) > .05,
+          which.min(auc_all$frail3$table$bic) == 5, which.min(auc_all$low8$table$bic) == 1,
+          abs(sapply(two_y, function(y) of(y, 4, "auc", auc_no) - of(y, 5, "auc", auc_no))) < .01)               # the text below says this
+```
+
+**Results.** Table \ref{tab:auc} compares the models. For frailty, model 5 was the best. It had the lowest AIC and BIC, and its AUC (`r auc_is(auc_all$frail3, 5)`) was as high as that of model 4 and higher than that of age and sex only (`r auc_is(auc_all$frail3, 1)`). It selected `r pct(of("frail3", 5, "selected"))` of all people and found `r pct(of("frail3", 5, "sens"))` of the frail people. For a low SPPB, model 5 also had the lowest AIC, but the BIC was lowest for age and sex only. The AUC values were close to each other (`r auc_is(auc_all$low8, 1)` to `r auc_is(auc_all$low8, 5)`), so the simple model was almost as good.
+
+eGFR and ACR made the model better when we knew only age and sex: the AIC of model 2 was lower than that of model 1 for both outcomes. But when we knew the other variables, they were no longer needed. Model 4 was not better than model 5 (likelihood ratio test, frail: `r p_apa(auc_all$frail3$p_kidney)`; low SPPB: `r p_apa(auc_all$low8$p_kidney)`). Figure \ref{fig:roc} shows the same: the curves of models 4 and 5 lie almost on top of each other. Without the people with an eGFR below 15, model 5 also had the lowest AIC, and its AUC was again the same as that of model 4.
+
+```{r auc-table}
+model_rows <- function(y, name) with(auc_all[[y]]$table, data.frame(c(name, rep("", 4)), paste0("(", 1:5, ") ", step), sprintf("%.1f", aic), sprintf("%.1f", bic),
+                                                                    sprintf("%.2f [%.2f, %.2f]", auc, low, high), pct(sens), pct(spec)))
+bind_rows(setNames(model_rows("frail3", "Frail"), letters[1:7]), setNames(model_rows("low8", "Low SPPB"), letters[1:7])) |>
+  knitr::kable(format = "latex", booktabs = TRUE, linesep = c("", "", "", "", "\\addlinespace"), align = "llrrrrr", row.names = FALSE,
+               col.names = c("Outcome", "Model", "AIC", "BIC", "AUC [95% CI]", "Sensitivity", "Specificity"),
+               caption = sprintf("\\label{tab:auc}Comparison of five models. Lower AIC and BIC are better; higher AUC, sensitivity and specificity are better. AUC, sensitivity and specificity come from cross-validation. Frail: %d of %s people. Low SPPB: %d of %s people.",
+                                 auc_all$frail3$events, format(auc_all$frail3$n, big.mark = ","), auc_all$low8$events, format(auc_all$low8$n, big.mark = ","))) |>
+  sub("\\begin{tabular}", "\\small\\begin{tabular}", x = _, fixed = TRUE)
+```
+
+```{r roc, fig.width=6.4, fig.height=3.5, fig.cap="ROC curves of models 1, 4 and 5, from cross-validation. Each point of a curve is one cut-off of the predicted risk. A curve closer to the top left corner is better. Dotted line: no better than chance."}
+roc_line <- function(p, y, model, outcome) { o <- order(-p)
+  data.frame(x = c(0, cumsum(1 - y[o]) / sum(1 - y)), y = c(0, cumsum(y[o]) / sum(y)), model, outcome) }
+roc_names <- c("(1) Age and sex", "", "", "(4) All variables", "(5) All without eGFR and ACR")
+roc_data <- bind_rows(lapply(two_y, function(k) bind_rows(lapply(c(1, 4, 5), function(i)
+  roc_line(rowMeans(auc_all[[k]]$pred[[i]]), auc_all[[k]]$truth, roc_names[i], c(frail3 = "A. Frail (Fried 3 or more)", low8 = "B. Low SPPB (8 or lower)")[[k]])))))
+ggplot(roc_data, aes(x, y, colour = model, linetype = model)) + geom_abline(linetype = "dotted", colour = "grey50") +
+  geom_line(linewidth = 0.8) + facet_wrap(~ outcome) + coord_equal() +
+  scale_colour_manual(values = c("grey45", "#1F5673", "#d95f02")) + scale_linetype_manual(values = c("solid", "solid", "longdash")) +
+  labs(x = "1 - specificity", y = "Sensitivity", colour = NULL, linetype = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor = element_blank(), panel.spacing = unit(7, "mm"))
+```
+
+**Interpretation.** For frailty, we prefer model 5: it identifies people as well as the full model, but it needs no kidney measures. For a low SPPB, age and sex alone are almost as good. eGFR and ACR carry some information about frailty, but the other variables already contain most of it. Even the best model is not enough on its own: it missed `r pct(1 - of("frail3", 5, "sens"))` of the frail people, and only `r pct(of("frail3", 5, "ppv"))` of the people it selected were frail. Our data come from one visit, so these models identify people who are frail now. They do not predict who will become frail.
+
+## 3.2 How well does each critical value identify people with a poor outcome?
+
+**Question.** In practice, a doctor needs a simple rule, for example "check everybody with an eGFR below 60". How many people with a poor outcome does such a rule find?
+
+**Method.** We tested the KDIGO values for eGFR and ACR [@kdigo2024] and the usual definition of polypharmacy, five or more drugs [@gnjidic2012]. We also tested cuts for eGFR and for the number of drugs that we learned from our own data, with the tree of Part 2. For these cuts, we used cross-validation, because a cut always looks better for the people it was learned from.
+
+For screening, it can be worse to miss a person than to check one person too many. We therefore also chose the eGFR cut in another way: the lowest cut that finds at least 70% of the people with a poor outcome. We tested it with cross-validation too. We used four measures:
+
+- **Sensitivity**: of the people with a poor outcome, how many does the rule find?
+- **Specificity**: of the people without a poor outcome, how many does the rule correctly leave out?
+- **PPV**: of the people the rule selects, how many have a poor outcome?
+- **NPV**: of the people the rule does not select, how many have no poor outcome?
+
+```{r rules-functions}
+rules <- list("eGFR below 60" = function(d) d$GFR < 60, "eGFR below 45" = function(d) d$GFR < 45, "ACR 30 or more" = function(d) d$ACR >= 30,
+              "eGFR below 60 and ACR 30 or more" = function(d) d$GFR < 60 & d$ACR >= 30,
+              "5 or more drugs" = function(d) d$meds >= 5)
+# Cut-offs from our data: the tree of Part 2 chooses the cut in nine parts of the people, and we test it in the tenth part
+learned <- function(d, y, x, low_is_poor, score) {
+  m <- d[complete.cases(d[c(y, x, score)]), ]; folds <- make_folds(m[[y]])
+  one <- sapply(1:10, function(r) { flag <- logical(nrow(m)); cuts <- numeric(10)
+    for (k in 1:10) { test <- folds[, r] == k; cuts[k] <- one_cut(data.frame(event = m[[score]][!test], score = m[[x]][!test]))
+      flag[test] <- if (low_is_poor) m[[x]][test] < cuts[k] else m[[x]][test] >= cuts[k] }
+    c(unlist(measure(flag, m[[y]])), median(cuts)) })
+  rowMeans(one)
+}
+```
+
+```{r rules-screening-functions}
+# Screening cut: the lowest eGFR cut that finds at least 70% of the people with the event
+cut_70 <- function(x, event) { values <- sort(unique(x)); values[which(sapply(values, function(k) mean(x[event == 1] < k)) >= .70)[1]] }
+screening <- function(d, y) {
+  m <- d[complete.cases(d[c(y, "GFR")]), ]; folds <- make_folds(m[[y]])
+  result <- rowMeans(sapply(1:10, function(r) { flag <- logical(nrow(m))
+    for (k in 1:10) { test <- folds[, r] == k; flag[test] <- m$GFR[test] < cut_70(m$GFR[!test], m[[y]][!test]) }
+    unlist(measure(flag, m[[y]])) }))
+  c(result, cut = cut_70(m$GFR, m[[y]]), all = mean(m[[y]])) }
+```
+
+```{r rules-run, cache=TRUE, cache.extra=list(dat, lapply(list(learned, screening, cut_70, measure, make_folds, one_cut), deparse))}
+learned_cuts <- lapply(c(frail3 = "frail3", low8 = "low8"), function(y) { score <- if (y == "frail3") "fried" else "sppb"
+  list(eGFR = learned(dat, y, "GFR", TRUE, score), drugs = learned(dat, y, "meds", FALSE, score), screen = screening(dat, y)) })
+screen_no <- lapply(c(frail3 = "frail3", low8 = "low8"), function(y) screening(no_failure, y))         # without eGFR below 15
+```
+
+**Results.** Table \ref{tab:kdigo-rule} shows the frail people in each KDIGO risk group.
+
+```{r kdigo-rule, results="asis"}
+# One rule: check everybody with this colour or a worse one. How many frail people does it find?
+kf <- filter(kd, !is.na(fried)); kf$frail <- kf$fried >= 3; lev <- as.integer(kf$risk)
+rule <- sapply(1:4, \(i) { flag <- lev >= i
+  last <- if (i == 1) "-- & --" else sprintf("%.0f\\%% & %.0f\\%%", 100 * mean(flag[kf$frail]), 100 * mean(!flag[!kf$frail]))
+  sprintf("\\cellcolor{%s}%s & %d & %d (%.0f\\%%) & %s \\\\", colour_of[i], risk_levels[i], sum(lev == i),
+          sum(kf$frail[lev == i]), 100 * mean(kf$frail[lev == i]), last) })
+cat("\\begin{table}[H]\\centering\\small",
+    "\\caption{Frail people (Fried score 3 or more) by KDIGO risk group. Sensitivity and specificity: if we check everybody in this group or a higher one.}\\label{tab:kdigo-rule}",
+    "\\begin{tabular}{lcccc}\\toprule",
+    "KDIGO risk & People & Frail & Sensitivity & Specificity \\\\ \\midrule",
+    rule, "\\bottomrule\\end{tabular}\\end{table}", sep = "\n")
+```
+
+Frailty was more common in the higher risk groups: `r sprintf("%.0f%%", 100 * mean(kf$frail[lev == 1]))` in the low group and `r sprintf("%.0f%%", 100 * mean(kf$frail[lev == 4]))` in the very high group. But most frail people (`r sum(kf$frail[lev == 1])` of `r sum(kf$frail)`) were in the low group. If we check only people with a high or very high risk, we find `r sprintf("%.0f%%", 100 * mean(lev[kf$frail] >= 3))` of the frail people.
+
+```{r rules-text}
+rule_at <- function(rule_name, y, d = dat) measure(rules[[rule_name]](d), d[[y]])
+found <- function(rule_name, y) with(rule_at(rule_name, y), sprintf("%s (%d of %d)", pct(sens), hit, events))
+best_sens <- sapply(c("frail3", "low8"), function(y) max(sapply(names(rules), function(r) rule_at(r, y)$sens), learned_cuts[[y]]$eGFR["sens"], learned_cuts[[y]]$drugs["sens"]))
+screen <- function(y, what) learned_cuts[[y]]$screen[[what]]
+picked <- function(y, s = learned_cuts[[y]]$screen) pct(s[["flagged"]] / s[["n"]])               # share of all people that the rule selects
+stopifnot(round(screen("frail3", "cut")) == 76, round(screen("low8", "cut")) == 79, best_sens < .5, abs(sapply(screen_no, function(s) s[["sens"]]) - .7) < .01, screen("frail3", "flagged") / screen("frail3", "n") > .5,
+          screen("low8", "flagged") / screen("low8", "n") > .5, sprintf("%.0f", 100 * mean(dat$frail3, na.rm = TRUE)) == "13")          # the text below says this
+```
+
+Figure \ref{fig:rules-figure} compares simple rules. No rule had both a high sensitivity and a high specificity. Among the usual rules, five or more drugs had the highest sensitivity, but it found only `r found("5 or more drugs", "frail3")` of the frail people and `r found("5 or more drugs", "low8")` of the people with a low SPPB. An eGFR below 45 had the highest specificity (`r pct(rule_at("eGFR below 45", "frail3")$spec)` and `r pct(rule_at("eGFR below 45", "low8")$spec)`), but it found only `r found("eGFR below 45", "frail3")` and `r found("eGFR below 45", "low8")`. When both kidney tests had to be abnormal (eGFR below 60 and ACR 30 or more), the rule found even fewer: `r found("eGFR below 60 and ACR 30 or more", "frail3")` and `r found("eGFR below 60 and ACR 30 or more", "low8")`. The cuts from our own trees were not better. The NPV for frailty was about 90% for every rule, but this is not a success of the rules: `r pct(1 - mean(dat$frail3, na.rm = TRUE))` of all people are not frail. Without the people with an eGFR below 15, the sensitivity of an eGFR below 45 was even lower (`r pct(rule_at("eGFR below 45", "frail3", no_failure)$sens)` and `r pct(rule_at("eGFR below 45", "low8", no_failure)$sens)`).
+
+The specificity of these rules is high because they select few people. We can find more people with a higher eGFR cut. To find 70% of the frail people, the cut must be about `r round(screen("frail3", "cut"))`. But the rule then selects `r picked("frail3")` of all people, and only `r pct(screen("frail3", "ppv"))` of the selected people are frail. This is hardly more than the `r pct(screen("frail3", "all"))` in the whole group. For a low SPPB, the cut must be about `r round(screen("low8", "cut"))`: the rule selects `r picked("low8")` of all people, and `r pct(screen("low8", "ppv"))` of them have a low SPPB (whole group: `r pct(screen("low8", "all"))`). Without the people with an eGFR below 15, these cuts were almost the same (`r round(screen_no$frail3[["cut"]])` and `r round(screen_no$low8[["cut"]])`).
+
+```{r rules-figure, fig.width=6.6, fig.height=6, fig.cap="How well simple rules identify people with a poor outcome. Darker blue: a higher percentage. In brackets: the number of people. * These cuts were learned from nine tenths of the people and tested on the last tenth, so we show average percentages only. The cuts from our trees are close to an eGFR of 53 and to 6 drugs. The cut that finds 70% is about 76 for frailty and 79 for a low SPPB."}
+short <- c("eGFR below 60", "eGFR below 45", "ACR 30 or more", "eGFR below 60 and\nACR 30 or more", "5 or more drugs", "eGFR, cut from our tree*", "Drugs, cut from our tree*", "eGFR, cut that finds 70%*")
+names_4 <- c("Sensitivity", "Specificity", "PPV", "NPV")
+count <- function(a, b) sprintf("%s (%s/%s)", pct(a / b), format(a, big.mark = ","), format(b, big.mark = ","))
+tiles <- bind_rows(lapply(c(frail3 = "frail3", low8 = "low8"), function(y) {
+  fixed <- bind_rows(lapply(seq_along(rules), function(i) with(rule_at(names(rules)[i], y),
+    data.frame(rule = short[i], measure = names_4, value = c(sens, spec, ppv, npv),
+               label = c(count(hit, events), count(rest, others), count(hit, flagged), count(rest, n - flagged))))))
+  own <- bind_rows(lapply(1:3, function(i) { v <- learned_cuts[[y]][[c("eGFR", "drugs", "screen")[i]]][c("sens", "spec", "ppv", "npv")]
+    data.frame(rule = short[length(rules) + i], measure = names_4, value = v, label = pct(v)) }))
+  data.frame(outcome = c(frail3 = "A. Frail (Fried 3 or more)", low8 = "B. Low SPPB (8 or lower)")[[y]], bind_rows(fixed, own)) }))
+ggplot(tiles, aes(factor(measure, names_4), factor(rule, rev(short)), fill = value)) + geom_tile(colour = "white", linewidth = 1) +
+  geom_text(aes(label = label, colour = value > 0.6), size = 2.7) + facet_wrap(~ outcome, ncol = 1) +
+  scale_colour_manual(values = c("black", "white"), guide = "none") +
+  scale_fill_gradient(low = "#eef5fa", high = "#1f5673", limits = c(0, 1), guide = "none") + scale_x_discrete(position = "top") +
+  labs(x = NULL, y = NULL) + theme(panel.grid = element_blank(), strip.placement = "outside", strip.text = element_text(face = "bold", hjust = 0))
+```
+
+**Interpretation.** The KDIGO values and the number of drugs are not enough to find people with a poor outcome. An eGFR below 45 selects few people, and `r pct(rule_at("eGFR below 45", "frail3")$ppv)` of them are frail, but it misses most frail people. A higher cut misses fewer people, but then more than half of all people must be checked, and most of them are not frail. A higher sensitivity therefore has a high price, because eGFR alone does not separate the two groups well. An eGFR below 45 can be a reason to check a person for frailty, but a higher eGFR does not mean that a person is not frail.
+
+## 3.3 Does a combination of factors identify frail people better than a single value?
+
+**Question.** Perhaps one value is not enough, but a combination is, for example a low eGFR together with many drugs. Can a tree find such a combination?
+
+**Method.** We made one tree for each outcome and offered it 13 factors at the same time: eGFR, ACR, the number of drugs, age, sex, education, income, smoking, diabetes, hypertension, heart disease, stroke and BMI. The tree can cut several times, so it can build a combination.
+
+Only `r pct(auc_all$frail3$events / auc_all$frail3$n)` of the people in this analysis are frail. A normal tree can therefore be right for most people when it calls nobody frail. For early identification this is not useful, because we do not want to miss frail people. We therefore gave the people with and without a poor outcome the same total weight. For frailty, one missed person then counts as much as about `r round((auc_all$frail3$n - auc_all$frail3$events) / auc_all$frail3$events)` false alarms.
+
+The other settings and the pruning were the same as in Section 2.1. We pruned each tree 100 times, because pruning depends on chance, and used the most frequent result. We tested the trees with cross-validation, as in Section 3.1.
+
+```{r big-tree-functions}
+factors <- c("GFR", "ACR", "meds", "age", "sex", "education", "income", "smoking", "diabetes", "hypertension", "heart_disease", "stroke", "BMI_calculated")
+settings <- rpart.control(minsplit = 90, minbucket = 30, cp = 0, xval = 10)
+big_tree <- function(d, y) { d$outcome <- factor(d[[y]], 0:1)                               # prior: both groups have the same total weight
+  rpart(reformulate(factors, "outcome"), d, method = "class", parms = list(prior = c(.5, .5)), control = settings) }
+plain_tree <- function(d, y) rpart(reformulate(factors, y), d, method = "anova", control = settings)        # without the weights
+best_size <- function(t) { ct <- t$cptable; best <- which.min(ct[, "xerror"]); which(ct[, "xerror"] <= ct[best, "xerror"] + ct[best, "xstd"])[1] }
+prune_1se <- function(t) prune(t, cp = t$cptable[best_size(t), "CP"])
+usual_tree <- function(m, y, grow) { set.seed(2026)                                        # the most frequent size in 100 prunings
+  sizes <- replicate(100, { t <- grow(m, y); t$cptable[best_size(t), "nsplit"] }); usual <- as.integer(names(which.max(table(sizes))))
+  full <- grow(m, y); kept <- prune(full, cp = full$cptable[which(full$cptable[, "nsplit"] == usual), "CP"])
+  list(cuts = usual, share = mean(sizes == usual), kept = setdiff(unique(as.character(kept$frame$var)), "<leaf>"), at = if (usual > 0) kept$splits[1, "index"] else NA) }
+```
+
+```{r big-tree-run, cache=TRUE, cache.extra=list(dat, factors, lapply(list(big_tree, plain_tree, usual_tree, prune_1se, measure, make_folds, new_people, auc_new), deparse))}
+big <- lapply(setNames(names(events), names(events)), function(y) {
+  m <- everybody(dat, y); folds <- make_folds(m[[y]]); result <- usual_tree(m, y, big_tree); set.seed(2026)
+  p <- new_people(m, folds, function(train, test) predict(prune_1se(big_tree(train, y)), test)[, "1"])
+  c(result, list(auc = auc_new(p, m[[y]], folds), new = rowMeans(sapply(1:10, function(r) unlist(measure(p[, r] > .5, m[[y]])))))) })
+big_no <- lapply(c(frail3 = "frail3", low8 = "low8"), function(y) usual_tree(everybody(no_failure, y), y, big_tree))
+plain  <- lapply(c(frail3 = "frail3", low8 = "low8"), function(y) usual_tree(everybody(dat, y), y, plain_tree))
+```
+
+```{r big-tree-text}
+stopifnot(big$frail3$cuts == 1, big$low8$cuts == 1, big$frail3$kept == "education", big$low8$kept == "age", big_no$frail3$kept == "education",
+          big_no$low8$kept == "age", plain$frail3$cuts == 0, plain$low8$kept == "age", ceiling(plain$low8$at) == ceiling(big$low8$at))   # the text below says this
+age_cut <- ceiling(big$low8$at); m8 <- everybody(dat, "low8"); older <- m8$age >= age_cut
+m3 <- everybody(dat, "frail3"); primary <- m3$education == "1"
+share_of_group <- function(event, who) sprintf("%d of %d (%.0f%%)", sum(event[who]), sum(who), 100 * mean(event[who]))
+cut_label <- function(b) if (b$cuts == 0) "none" else if (b$kept[1] == "education") "primary school only" else paste("age", ceiling(b$at), "or older")
+```
+
+**Results.** Each tree kept only one cut, so we found no combination (Table \ref{tab:tree}). For frailty, the cut was education. Among people with primary school only, `r share_of_group(m3$frail3, primary)` were frail, compared with `r share_of_group(m3$frail3, !primary)` of the people with more education. For a low SPPB, the cut was an age of `r age_cut` or older: `r share_of_group(m8$low8, older)` of these people had a low SPPB, compared with `r share_of_group(m8$low8, !older)` of the younger people. eGFR, ACR and the number of drugs were in neither tree after pruning.
+
+```{r tree-table}
+two <- big[c("frail3", "low8")]
+data.frame(c("Frail", "Low SPPB"), sapply(two, cut_label), sapply(two, function(b) pct(b$new["sens"])), sapply(two, function(b) pct(b$new["spec"])),
+           sapply(two, function(b) sprintf("%.2f", b$auc)), sapply(auc_all[c("frail3", "low8")], auc_is, i = 1)) |>
+  knitr::kable(format = "latex", booktabs = TRUE, linesep = "", align = "llrrrr", row.names = FALSE,
+               col.names = c("Outcome", "Cut that stays", "Sensitivity", "Specificity", "AUC: tree", "AUC: age and sex"),
+               caption = "\\label{tab:tree}One tree with 13 factors for each outcome. Sensitivity, specificity and AUC come from cross-validation. Age and sex: model 1 of Section 3.1.")
+```
+
+On new people, the tree for frailty found `r pct(big$frail3$new["sens"])` of the frail people, so it still missed more than half of them. The tree for a low SPPB found `r pct(big$low8$new["sens"])`. Neither tree had a higher AUC than the model with age and sex. Without the people with an eGFR below 15, the trees kept the same factors. When we did not use the weights, no cut stayed for frailty, and the cut for a low SPPB was the same.
+
+```{r education}
+# Primary school only against upper secondary school (the largest group), when we control for the other variables of model 5
+education_or <- function(d, y) { b <- summary(glm(as.formula(paste(y, "~", steps[5])), binomial, everybody(d, y)))$coefficients["education1", ]
+  list(or = exp(b[[1]]), low = exp(b[[1]] - 1.96 * b[[2]]), high = exp(b[[1]] + 1.96 * b[[2]]), p = b[[4]]) }
+or_text <- function(e1) sprintf("OR = %.2f, 95%% CI [%.2f, %.2f], %s", e1$or, e1$low, e1$high, p_apa(e1$p))
+edu <- lapply(c(frail3 = "frail3", low8 = "low8"), function(y) education_or(dat, y)); edu_no <- lapply(c(frail3 = "frail3", low8 = "low8"), function(y) education_or(no_failure, y))
+stopifnot(sapply(c(edu, edu_no), function(e1) e1$low) > 1, levels(dat$education)[1] == "3")             # the text below says this
+```
+
+People with primary school only were also older (`r round(mean(m3$age[primary]))` against `r round(mean(m3$age[!primary]))` years on average). We therefore checked education in model 5 of Section 3.1, which controls for age and the other variables. The link remained: compared with people who finished upper secondary school, people with primary school only had higher odds of frailty (`r or_text(edu$frail3)`) and of a low SPPB (`r or_text(edu$low8)`). The result was similar without the people with an eGFR below 15.
+
+**Interpretation.** The trees found no combination of factors that a doctor could use as a simple rule. Age and education are easy to ask, but they also miss many people. In Section 3.1, model 5 did identify frail people better than age and sex only (AUC `r auc_is(auc_all$frail3, 5)` against `r auc_is(auc_all$frail3, 1)`). But this model needs many variables and a calculation, and it does not use eGFR and ACR. This does not mean that kidney function has no link with frailty. It means that eGFR and ACR do not separate people clearly enough to work as a rule.
+
+The role of education was not one of our research questions, but we think that it is important. It does not mean that less education leads to frailty. Education may stand for the living conditions of a whole life, for example work, access to health care or support from other people. We did not study these reasons. For a doctor, low education is easy to ask about, and it can be a reason to check a person for frailty.
+
+# Part 4. Sensitivity analysis
+
+## 4.1 Do the results hold with other cut-offs for the outcomes?
+
+**Question.** Section 2.1 also supported other cut-offs: a Fried score of 2 or more, and an SPPB of 9 or lower. Do we reach the same conclusions with them?
+
+**Method.** We repeated the analyses of Part 3 with these two cut-offs. We did not repeat Sections 2.2 to 2.4, because they use the full scores and do not depend on a cut-off.
+
+```{r other-cuts}
+stopifnot(sapply(auc_all, function(r) which.min(r$table$aic)) == 5, abs(sapply(auc_all, function(r) r$table$auc[4] - r$table$auc[5])) < .01, sapply(big[c("frail2", "low8", "low9")], function(b) identical(b$kept, "age") && b$cuts == 1),
+          sapply(names(events), function(y) rule_at("5 or more drugs", y)$sens) < .5)                 # the text below says this
+column <- function(y) { r <- auc_all[[y]]; b <- big[[y]]; low <- rule_at("eGFR below 45", y); drugs <- rule_at("5 or more drugs", y)
+  c(sprintf("%d of %s (%s)", r$events, format(r$n, big.mark = ","), pct(r$events / r$n)), auc_is(r, 1), auc_is(r, 4), auc_is(r, 5),
+    paste("model", which.min(r$table$aic)), paste0(pct(low$sens), ", ", pct(low$spec)), paste0(pct(drugs$sens), ", ", pct(drugs$spec)),
+    cut_label(b)) }
+```
+
+**Results.** Table \ref{tab:other-cuts} compares the cut-offs. More people have a poor outcome with the wider cut-offs, but the conclusions were the same. Model 5, without eGFR and ACR, had the lowest AIC for every cut-off, and its AUC was the same as with eGFR and ACR. Five or more drugs found less than half of the people with a poor outcome, and an eGFR below 45 found even fewer. The trees kept only education or age, and never eGFR or ACR.
+
+```{r other-cuts-table}
+data.frame(c("People with the outcome", "AUC: (1) age and sex", "AUC: (4) all variables", "AUC: (5) without eGFR and ACR", "Lowest AIC",
+             "eGFR below 45: sens., spec.", "5 or more drugs: sens., spec.", "Tree: cut that stays"),
+           sapply(c("frail3", "frail2", "low8", "low9"), function(y) gsub("%", "\\%", column(y), fixed = TRUE))) |>
+  knitr::kable(format = "latex", booktabs = TRUE, linesep = c("\\addlinespace", "", "", "", "\\addlinespace", "", "\\addlinespace", ""), align = "lrrrr", row.names = FALSE,
+               col.names = c("", "Fried 3+", "Fried 2+", "SPPB $\\leq$ 8", "SPPB $\\leq$ 9"), escape = FALSE,
+               caption = "\\label{tab:other-cuts}The main results of Part 3 with other cut-offs for the outcomes. Fried 3+ and SPPB 8 or lower are the cut-offs of Part 3. sens.: sensitivity; spec.: specificity.") |>
+  sub("\\begin{tabular}", "\\footnotesize\\begin{tabular}", x = _, fixed = TRUE)
+```
+
+**Interpretation.** The conclusions of Part 3 do not depend on the cut-off that we chose for the outcome.
+
+## 4.2 Do the results hold with multiple imputation?
+
+**Planned method.** 20 imputed data sets, for the regression models only.
+
+[TO DO]
+
+# Conclusions
+
+1. **Association.** [TO WRITE]
+2. **Critical value.** [TO WRITE]
+3. **Early identification.** [TO WRITE]
+4. **Sensitivity.** [TO WRITE]
+
+# Limitations
+
+[TO WRITE together]
+
+# Acknowledgements
+
+We thank Prof. Chiara Lanzani (Nephrology, IRCCS San Raffaele, Milan) for providing the FRASNET data and the research question; Prof. Ernst Wit and Prof. Serio, the course professors, for their guidance; and Laura Pierantozzi, the teaching assistant, for her help.
+
+# References
+
+::: {#refs}
+:::
